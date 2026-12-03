@@ -1,0 +1,678 @@
+extends Node3D
+## Spielerfigur: echter Avatar (Skelett) + prozedurale Rollhockey-Bewegung (aus der Web-Version portiert).
+## Laufschritt mit seitlichem Abdruck, Übersetzen in Kurven, Hockey-Stopp, Schuss-/Schlenzhaltung,
+## Stochern/Fegen, Torwart-Butterfly, Jubel, Kopf schaut zum Ball. Schläger mit beiden Händen gegriffen (IK).
+
+const AVATAR = preload("res://models/player.glb")
+const Jersey = preload("res://scripts/jersey.gd")
+const GS = preload("res://scripts/gear_shaders.gd")
+const Avatar = preload("res://scripts/avatar.gd")
+const Stick = preload("res://scripts/stick.gd")
+const FINGERS = ["Index", "Middle", "Ring", "Pinky"]
+const BN = ["Hips","Spine","Spine1","Spine2","Neck","Head","LeftArm","LeftForeArm","LeftHand","RightArm","RightForeArm","RightHand","LeftUpLeg","LeftLeg","LeftFoot","LeftToeBase","RightUpLeg","RightLeg","RightFoot","RightToeBase"]
+const CHILD = {"LeftHand": "LeftHandMiddle1", "RightHand": "RightHandMiddle1", "Spine": "Spine1", "Spine1": "Spine2", "Spine2": "Neck", "Neck": "Head",
+	"LeftArm": "LeftForeArm", "LeftForeArm": "LeftHand", "RightArm": "RightForeArm", "RightForeArm": "RightHand",
+	"LeftUpLeg": "LeftLeg", "LeftLeg": "LeftFoot", "LeftFoot": "LeftToeBase", "RightUpLeg": "RightLeg", "RightLeg": "RightFoot", "RightFoot": "RightToeBase"}
+
+static var mats := {}      # Material-Cache je Team
+
+var sim
+var p                      # sim.P
+var model: Node3D
+var sk: Skeleton3D
+var B = {}                # Knochenname -> Index
+var rq = {}               # Ruhe-Rotation (lokal)
+var cdir = {}             # Richtung zum Kindknochen (lokal, Ruhelage)
+var hips_rest = Vector3.ZERO
+var rest_hip = 1.0
+var len = {}
+var scl = 1.0
+var skates = []
+var shaft: MeshInstance3D
+var blade1: MeshInstance3D
+var blade2: MeshInstance3D
+var tape: MeshInstance3D
+var stick_mi: MeshInstance3D
+var MM := Transform3D()
+var MMi := Transform3D()
+var up_s := Vector3.UP
+var head_up_l := Vector3.UP
+var head_lat_l := Vector3.RIGHT
+var hips_m := Vector3.ZERO
+var pads = []
+var trapper: Node3D
+var face = []             # Meshes mit Mund-Blendshapes
+# Animationszustand
+var ph = 0.0
+var amp = 0.0
+var yaw = null
+var roll = 0.0
+var stop = 0.0
+var stop_side = 1.0
+var swing = 0.0
+var swing_type = "wrist"
+var swing_side = 1.0
+var last_swing = 0
+var bf = 0.0
+var fs = null
+var hip_s = null
+var lean_s = 0.0
+var twist_s := 0.0
+var cel = 0.0
+var look = 0.0
+var skv = null
+var mo = 0.0
+var ms = 0.0
+var F = Vector3.RIGHT
+var R = Vector3.BACK
+const U := Vector3.UP
+
+func setup(s, pl) -> void:
+	sim = s; p = pl
+
+func _ready() -> void:
+	var T = sim.team(p.team)
+	var M = _team_mats(p.team, T)
+	var c1 = _real(Color(T.c1)); var c2 = _real(Color(T.c2))
+	var kk = float((p.num * 13 + p.team * 7) % 7) / 6.0
+	var skin = Vector3(1.0, 0.97, 0.95).lerp(Vector3(0.9, 0.84, 0.8), kk * 0.6)
+	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.darkened(0.4), "skin": skin}
+	var variant = (p.num * 7 + p.team * 5 + p.name.length()) % 2
+	var av = Avatar.create(self, variant, colors)
+	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
+	up_s = (MMi.basis * Vector3.UP).normalized()
+	for n in BN:
+		var i = sk.find_bone(n)
+		B[n] = i
+		rq[n] = sk.get_bone_rest(i).basis.get_rotation_quaternion()
+	for k in CHILD:
+		cdir[k] = sk.get_bone_rest(sk.find_bone(CHILD[k])).origin.normalized()
+	hips_rest = sk.get_bone_rest(B.Hips).origin
+	hips_m = MM * sk.get_bone_global_rest(B.Hips).origin
+	rest_hip = hips_m.y
+	var hb = sk.get_bone_global_rest(B.Head).basis.orthonormalized().inverse()
+	head_up_l = (hb * up_s).normalized()
+	head_lat_l = (hb * (MMi.basis * Vector3.RIGHT)).normalized()
+	len = {"leg1": _rest_dist("LeftUpLeg", "LeftLeg"), "leg2": _rest_dist("LeftLeg", "LeftFoot"), "arm1": _rest_dist("LeftArm", "LeftForeArm"), "arm2": _rest_dist("LeftForeArm", "LeftHand")}
+	_init_hands()
+	scl = 0.96 + float((p.num * 37 + p.team * 11) % 9) / 100.0
+	model.scale = Vector3.ONE * scl
+	for k in len: len[k] *= scl
+	_build_gear(T, M)
+	ph = randf() * 6.0
+
+func _rest_dist(a: String, b: String) -> float:
+	return sk.get_bone_global_rest(sk.find_bone(a)).origin.distance_to(sk.get_bone_global_rest(sk.find_bone(b)).origin)
+
+static func _std(c, rough := 0.6, metal := 0.0) -> StandardMaterial3D:
+	var m = StandardMaterial3D.new()
+	m.albedo_color = Color(c); m.roughness = rough; m.metallic = metal
+	return m
+
+func _team_mats(t: int, T) -> Dictionary:
+	var key = T.id + str(t)
+	if mats.has(key): return mats[key]
+	var c1 = _real(Color(T.c1)); var c2 = _real(Color(T.c2))
+	var M = {
+		"jersey": _fabric(c1, 0.78), "gk_jersey": _fabric(c1.darkened(0.08), 0.8), "shorts": _fabric(Color("#16191f"), 0.85),
+		"socks": _fabric(c1, 0.9, 0.5), "stripe": _fabric(c2, 0.9, 0.5),
+		"boot": _std("#18191c", 0.38), "boot_trim": _std("#3a3d44", 0.5), "plate": _std("#a9b0ba", 0.28, 0.85),
+		"wheel": _std(Color("#f2d16b") if T.c2 == "#ffffff" else c2, 0.42), "stopper": _std("#9b1c1c", 0.75),
+		"knee": _fabric(Color("#202329"), 0.7, 0.6), "glove": _fabric(c1.darkened(0.1), 0.6, 0.7), "glove_c": _fabric(c1.darkened(0.35), 0.6, 0.7),
+		"helmet": _std(c1, 0.22), "pad": _fabric(Color("#eef1f4"), 0.6, 0.6), "stick": _std("#262a33", 0.32), "blade": _std("#121212", 0.5),
+		"collar": _fabric(c2, 0.8), "cage": _std("#9ca3af", 0.35, 0.8),
+	}
+	M.hair = []
+	for hc in ["#1b1410", "#2b1d14", "#4a3121", "#6b4a2c", "#a07a4e", "#121212"]: M.hair.append(_hair(Color(hc)))
+	mats[key] = M
+	return M
+
+## Trikotfarben wie echter Stoff: etwas weniger knallig
+static func _real(c: Color) -> Color:
+	var g = c.get_luminance()
+	return c.lerp(Color(g, g, g), 0.12).darkened(0.06)
+
+static var _fabric_nm = null
+static var _hair_tex = null
+
+## Stoff: feine Webstruktur als Normal-Map, matter Glanz am Rand (Sheen über Rim)
+static func _fabric(c: Color, rough := 0.8, bump := 0.35) -> StandardMaterial3D:
+	if _fabric_nm == null:
+		var n := FastNoiseLite.new(); n.noise_type = FastNoiseLite.TYPE_CELLULAR; n.frequency = 0.18
+		var tx := NoiseTexture2D.new(); tx.width = 256; tx.height = 256; tx.seamless = true; tx.as_normal_map = true; tx.bump_strength = 3.0; tx.noise = n
+		_fabric_nm = tx
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c; m.roughness = rough
+	m.normal_enabled = true; m.normal_texture = _fabric_nm; m.normal_scale = bump
+	m.uv1_triplanar = true; m.uv1_scale = Vector3(18, 18, 18)
+	m.rim_enabled = true; m.rim = 0.25; m.rim_tint = 0.6
+	return m
+
+static func _hair(c: Color) -> StandardMaterial3D:
+	if _hair_tex == null:
+		var n := FastNoiseLite.new(); n.noise_type = FastNoiseLite.TYPE_PERLIN; n.frequency = 0.9
+		var tx := NoiseTexture2D.new(); tx.width = 64; tx.height = 512; tx.seamless = true; tx.as_normal_map = true; tx.bump_strength = 6.0; tx.noise = n
+		_hair_tex = tx
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c; m.roughness = 0.62
+	m.normal_enabled = true; m.normal_texture = _hair_tex; m.normal_scale = 0.8
+	m.uv1_scale = Vector3(6, 1, 1)
+	m.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX; m.metallic_specular = 0.6
+	m.anisotropy_enabled = true; m.anisotropy = 0.6
+	return m
+
+# ---------- Ausrüstung ----------
+func _mesh(kind: String, mat: Material, parent: Node3D) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var m: Mesh
+	match kind:
+		"box": m = BoxMesh.new(); m.size = Vector3.ONE
+		"sph": m = SphereMesh.new(); m.radius = 1.0; m.height = 2.0; m.radial_segments = 20; m.rings = 10
+		"half": m = SphereMesh.new(); m.radius = 1.0; m.height = 1.0; m.is_hemisphere = true; m.radial_segments = 24; m.rings = 8
+		"cyl": m = CylinderMesh.new(); m.top_radius = 1.0; m.bottom_radius = 1.0; m.height = 1.0; m.radial_segments = 14
+		"cap": m = CapsuleMesh.new(); m.radius = 0.5; m.height = 2.0; m.radial_segments = 16; m.rings = 6
+	mi.mesh = m
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+## Kegelstumpf (oben/unten unterschiedlich dick), echte Maße in Metern
+func _cone(mat: Material, parent: Node3D, r_top: float, r_bot: float, h: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var m := CylinderMesh.new(); m.top_radius = r_top; m.bottom_radius = r_bot; m.height = h; m.radial_segments = 16
+	mi.mesh = m; mi.material_override = mat; mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+## Kapsel mit echten Maßen (Radius, Gesamtlänge)
+func _capsule(mat: Material, parent: Node3D, r: float, h: float) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var m := CapsuleMesh.new(); m.radius = r; m.height = max(h, 2 * r + 0.001); m.radial_segments = 16; m.rings = 6
+	mi.mesh = m; mi.material_override = mat; mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	return mi
+
+func _att(bone: String, pos: Vector3) -> Node3D:
+	var ba := BoneAttachment3D.new()
+	ba.bone_name = bone
+	sk.add_child(ba)
+	var g := Node3D.new()
+	g.position = pos
+	ba.add_child(g)
+	return g
+
+## Anhängen an einen Knochen mit Versatz/Drehung im Modell-Raum (Y oben, Z vorn) – unabhängig von den Knochenachsen
+func _att_m(bone: String, off: Vector3, rot := Basis()) -> Node3D:
+	var ba := BoneAttachment3D.new()
+	ba.bone_name = bone
+	sk.add_child(ba)
+	var g := Node3D.new()
+	ba.add_child(g)
+	var bm: Transform3D = MM * sk.get_bone_global_rest(sk.find_bone(bone))
+	g.transform = bm.affine_inverse() * Transform3D(rot, bm.origin + off)
+	return g
+
+## Materialien eines importierten Modells nach Namen umfärben (z. B. "TEAM" -> Vereinsfarbe)
+func _recolor(root: Node, cols: Dictionary) -> void:
+	for c in root.find_children("*", "MeshInstance3D", true, false):
+		var mi := c as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		for si in mi.mesh.get_surface_count():
+			var m: Material = mi.mesh.surface_get_material(si)
+			if m == null: continue
+			var nm := m.resource_name
+			for k in cols:
+				if nm.begins_with(k):
+					var key = nm + Color(cols[k]).to_html()
+					if not _gear_mats.has(key):
+						var d: StandardMaterial3D = m.duplicate()
+						d.albedo_color = Color(cols[k])
+						_gear_mats[key] = d
+					mi.set_surface_override_material(si, _gear_mats[key])
+
+func _build_gear(T, M) -> void:
+	if p.is_goalie:
+		var hg := _att_m("Head", Vector3(0, 0.1, -0.005))
+		var helm: Node3D = HELMET_SCN.instantiate(); hg.add_child(helm)
+		_recolor(helm, {"TEAM": Color(T.c1)})
+	# Rückennummer + Name, Brustnummer
+	var sg := _att_m("Spine2", Vector3(0, -0.06, -0.125), Basis(Vector3.UP, PI))
+	var num := Label3D.new()
+	num.text = str(p.num); num.font_size = 150; num.pixel_size = 0.0011; num.outline_size = 12
+	num.modulate = Color(T.c2); num.outline_modulate = Color(T.c1).darkened(0.35); num.double_sided = false; num.shaded = true
+	sg.add_child(num)
+	var nm := Label3D.new()
+	nm.text = p.name.get_slice(" ", p.name.get_slice_count(" ") - 1).to_upper(); nm.font_size = 44; nm.pixel_size = 0.0011; nm.outline_size = 6
+	nm.modulate = Color(T.c2); nm.outline_modulate = Color(T.c1).darkened(0.35); nm.position.y = 0.115; nm.shaded = true; nm.double_sided = false
+	sg.add_child(nm)
+	var fg := _att_m("Spine2", Vector3(-0.07, 0.02, 0.135))
+	var n2 := Label3D.new()
+	n2.text = str(p.num); n2.font_size = 60; n2.pixel_size = 0.0011; n2.modulate = Color(T.c2); n2.outline_size = 5; n2.outline_modulate = Color(T.c1).darkened(0.35); n2.shaded = true; n2.double_sided = false
+	fg.add_child(n2)
+	# Rollschuhe: Blender-Modell (Lederschuh mit Schnürung und Polsterkragen, Alu-Platte, 2 Achsen, 4 Rollen, Stopper) – lokal +Z = vorn
+	var wheel_col: Color = Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)
+	for i in 2:
+		var g: Node3D = SKATE_SCN.instantiate(); add_child(g)
+		_recolor(g, {"TEAM": Color(T.c1), "WHEEL": wheel_col, "CUSHION": Color(T.c1).lightened(0.1)})
+		skates.append(g)
+	if not p.is_goalie:
+		for side in ["Left", "Right"]:
+			var kg := _att_m(side + "Leg", Vector3(0, -0.01, 0.06))
+			var kp: Node3D = KNEE_SCN.instantiate(); kg.add_child(kp)
+			_recolor(kp, {"TEAM": Color(T.c1)})
+	else:
+		pads = []
+		for i in 2:
+			var pd: Node3D = PAD_SCN.instantiate(); add_child(pd)
+			_recolor(pd, {"TEAM": Color(T.c1)})
+			pads.append(pd)
+		trapper = BLOCKER_SCN.instantiate(); add_child(trapper)
+		_recolor(trapper, {"TEAM": Color(T.c1)})
+	# Handschuh-Stulpen am Handgelenk (Feldspieler und Torwart-Stockhand), Achse entlang des Unterarms
+	for side in ["Left", "Right"]:
+		if p.is_goalie and side == "Left": continue
+		var hb := sk.find_bone(side + "Hand"); var fb := sk.find_bone(side + "ForeArm")
+		var hpos: Vector3 = MM * sk.get_bone_global_rest(hb).origin
+		var epos: Vector3 = MM * sk.get_bone_global_rest(fb).origin
+		var zax := -(epos - hpos).normalized()
+		var xax := Vector3.UP.cross(zax)
+		if xax.length() < 0.1: xax = Vector3.FORWARD.cross(zax)
+		xax = xax.normalized(); var yax := zax.cross(xax)
+		var cg := _att_m(side + "ForeArm", hpos - epos, Basis(xax, yax, zax))
+		var cf: Node3D = CUFF_SCN.instantiate(); cg.add_child(cf)
+		_recolor(cf, {"TEAM": Color(T.c1).darkened(0.4) if not p.is_goalie else Color(T.c1)})
+	stick_mi = MeshInstance3D.new()
+	stick_mi.mesh = Stick.mesh(Color(T.c1))
+	stick_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	add_child(stick_mi)
+
+# ---------- Mathe-Helfer ----------
+## Web-Koordinaten (x vorn, y oben, z rechts) -> lokale Godot-Koordinaten dieses Nodes (+Z vorn, -X rechts)
+const SKATE_SCN = preload("res://models/gear/skate.glb")
+const KNEE_SCN = preload("res://models/gear/kneepad.glb")
+const PAD_SCN = preload("res://models/gear/goalie_pad.glb")
+const HELMET_SCN = preload("res://models/gear/goalie_helmet.glb")
+const BLOCKER_SCN = preload("res://models/gear/goalie_blocker.glb")
+const CUFF_SCN = preload("res://models/gear/glove_cuff.glb")
+static var _gear_mats := {}
+
+static func w2l(x: float, y: float, z: float) -> Vector3: return Vector3(-z, y, x)
+func dir_w(x: float, y: float, z: float) -> Vector3: return F * x + U * y + R * z
+func l2w(x: float, y: float, z: float) -> Vector3: return global_position + F * x + U * y + R * z
+
+func _bone_world(n: String) -> Vector3:
+	return (sk.global_transform * sk.get_bone_global_pose(B[n])).origin
+
+## Knochen so drehen, dass er (Richtung zum Kindknochen) in die Weltrichtung wdir zeigt
+func aim_bone(n: String, wdir: Vector3) -> void:
+	var i = B[n]
+	var par = sk.get_bone_parent(i)
+	var pq: Quaternion = (sk.global_transform.basis * sk.get_bone_global_pose(par).basis).get_rotation_quaternion()
+	var a: Vector3 = (pq.inverse() * wdir).normalized()
+	var b: Vector3 = (rq[n] * cdir[n]).normalized()
+	var q2 = _from_to(b, a)
+	sk.set_bone_pose_rotation(i, q2 * rq[n])
+
+static func _from_to(a: Vector3, b: Vector3) -> Quaternion:
+	var d = a.dot(b)
+	if d > 0.99999: return Quaternion.IDENTITY
+	if d < -0.99999:
+		var ax = a.cross(Vector3.RIGHT)
+		if ax.length() < 0.01: ax = a.cross(Vector3.UP)
+		return Quaternion(ax.normalized(), PI)
+	return Quaternion(a.cross(b).normalized(), acos(clamp(d, -1.0, 1.0)))
+
+func ik2(bu: String, bl: String, target: Vector3, pole: Vector3, l1: float, l2: float) -> Vector3:
+	var A = _bone_world(bu)
+	var d = target - A
+	var dist = d.length(); d = d.normalized()
+	dist = clamp(dist, abs(l1 - l2) + 0.02, l1 + l2 - 0.002)
+	var n = pole - d * pole.dot(d)
+	if n.length_squared() < 1e-6: n = Vector3.UP
+	n = n.normalized()
+	var cos_a = clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1.0, 1.0)
+	var sin_a = sqrt(1 - cos_a * cos_a)
+	var J = A + d * (l1 * cos_a) + n * (l1 * sin_a)
+	aim_bone(bu, J - A)
+	var E = A + d * dist
+	aim_bone(bl, E - J)
+	return J
+
+## Beinschoner (Modell 0,62 m hoch, Vorderseite +Z) zwischen Knöchel (unten) und Knie (oben) einpassen; Punkte in Web-Lokalkoordinaten
+func _place_pad(n: Node3D, top: Vector3, bot: Vector3) -> void:
+	var la = w2l(bot.x, bot.y, bot.z); var lb = w2l(top.x, top.y, top.z)
+	var v: Vector3 = lb - la; var l := v.length()
+	if l < 1e-4: return
+	var yv := v / l
+	var fw := Vector3(0, 0, 1); fw = (fw - yv * fw.dot(yv)).normalized()
+	var xv := yv.cross(fw)
+	n.transform = Transform3D(Basis(xv, yv * (l / 0.62), fw), la)
+
+func _rod(m: MeshInstance3D, a: Vector3, b: Vector3, r: float) -> void:
+	# a, b in Web-Lokalkoordinaten
+	var la = w2l(a.x, a.y, a.z); var lb = w2l(b.x, b.y, b.z)
+	var v = lb - la; var l = v.length()
+	if l < 1e-5: m.visible = false; return
+	m.visible = true
+	var y = v / l
+	var x = y.cross(Vector3.FORWARD if abs(y.z) < 0.9 else Vector3.RIGHT).normalized()
+	var z = x.cross(y)
+	m.transform = Transform3D(Basis(x * r, y * l, z * r), (la + lb) * 0.5)
+
+static func L3(a: float, b: float, t: float) -> float: return a + (b - a) * t
+static func wrap_pi(a: float) -> float:
+	while a > PI: a -= TAU
+	while a < -PI: a += TAU
+	return a
+
+# ---------- Pose je Frame ----------
+func update_pose(dt: float, now: float) -> void:
+	var ball = sim.ball
+	var sp = sim.hyp(p.vx, p.vy); var kk = clamp(sp / 7.0, 0.0, 1.0)
+	var eff = clamp(max(p.effort, kk * 0.45), 0.0, 1.0)
+	var fk = sin((1 - p.fake_t / 0.42) * PI) if p.fake_t > 0 else 0.0
+	var ctrl_charge = (p == sim.controlled and sim.charging and ball.owner == p) or fk > 0.05
+	var cw = fk * 0.85 if fk > 0.05 else (min(1.0, sim.charge_t / sim.CHARGE_T[sim.charge_type]) if ctrl_charge else 0.0)
+	if p.swing_count != last_swing:
+		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type; swing_side = -1.0 if p.carry < -0.15 else 1.0
+	var stopping = not p.is_goalie and p.brake > 0.45 and sp > 2.2
+	if stopping and abs(p.lat_a) > 0.5: stop_side = sign(p.lat_a)
+	stop = clamp(stop + (dt * 6 if stopping else -dt * 3), 0.0, 1.0)
+	var roll_t = 0.0 if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
+	roll += (roll_t - roll) * min(1.0, dt * 6)
+	position = Vector3(p.x, 0, p.y)
+	var yaw_t = atan2(-p.fy, p.fx) + stop * 1.15 * stop_side
+	if yaw == null: yaw = yaw_t
+	yaw += wrap_pi(yaw_t - yaw) * min(1.0, dt * (18.0 if swing > 0 or p.tk >= 0 or p.spin_t > 0 else 9.0))
+	F = Vector3(cos(yaw), 0, -sin(yaw)); R = Vector3(-F.z, 0, F.x)
+	rotation = Vector3(0, atan2(F.x, F.z), 0)
+	swing = max(0.0, swing - dt * 2.6)
+	for n in BN: sk.set_bone_pose_rotation(B[n], rq[n])
+	for fi in finger_rest: sk.set_bone_pose_rotation(fi[0], fi[1])
+	var glide = not p.is_goalie and eff < 0.2 and sp > 1
+	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
+	amp += (amp_t - amp) * min(1.0, dt * 5)
+	var freq = 0.95 + 0.85 * eff + (0.25 if p.sprinting else 0.0)
+	if amp > 0.04: ph += TAU * freq * dt
+	var hip_y: float; var lean: float
+	var feet = []
+	var A = amp * (1 - stop) * (1 - cw)
+	if not p.is_goalie:
+		# Rollhockey-Grundhaltung: tiefe Knie, Oberkörper 45-55° vor, Schulter-Knie-Zehe auf einer Linie
+		hip_y = 0.77 - 0.06 * kk - 0.04 * eff - 0.05 * stop - 0.04 * cw
+		lean = 0.95 + 0.1 * kk + 0.06 * eff + (0.05 if p.sprinting else 0.0)
+		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
+		lean = min(lean, 1.1)
+		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
+		lean += 0.22 * tk_e; hip_y -= 0.07 * tk_e
+		for i in 2:
+			var s = -1.0 if i == 0 else 1.0
+			var fx: float; var fy: float; var fz: float
+			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
+			if phase < 0.62:
+				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.13 + 0.4 * u * A); fy = 0.0
+			else:
+				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
+				fx = L3(-0.3, 0.12, e) * A; fz = s * (0.13 + 0.4 * (1 - e) * A); fy = sin(u * PI) * 0.07 * A
+			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
+			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
+				var u = (phase - 0.62) / 0.38; var cr = sin(u * PI)
+				fz = L3(fz, -s * 0.12, cr * turn); fx += 0.08 * cr * turn; fy += 0.03 * cr * turn
+			fx = L3(fx, 0.3 if s < 0 else -0.25, stop); fz = L3(fz, s * 0.32, stop)
+			var st = max(cw, swing)
+			if st > 0:
+				fx = L3(fx, 0.32 if s < 0 else -0.22, st); fz = L3(fz, -0.28 if s < 0 else 0.3, st); fy *= 1 - st
+			feet.append([fx, 0.17 + fy, fz])
+		if fs == null: fs = [feet[0].duplicate(), feet[1].duplicate()]
+		var kf = min(1.0, dt * (20.0 if swing > 0 or ctrl_charge else 16.0))
+		for i in 2:
+			for j in 3: fs[i][j] += (feet[i][j] - fs[i][j]) * kf
+			feet[i] = fs[i].duplicate()
+		hip_y -= 0.025 * A * abs(sin(ph))
+	else:
+		bf = p.bf
+		hip_y = L3(0.71, 0.37, bf); lean = L3(0.38, 0.12, bf)
+		for i in 2:
+			var s = -1.0 if i == 0 else 1.0
+			feet.append([L3(0.04, -0.28, bf), L3(0.17, 0.15, bf), s * L3(0.36, 0.72, bf)])
+	var kS = min(1.0, dt * 8)
+	if hip_s == null: hip_s = hip_y; lean_s = lean
+	hip_s += (hip_y - hip_s) * kS; lean_s += (lean - lean_s) * kS; hip_y = hip_s; lean = lean_s
+	var cel_t = 0.0
+	if sim.state == "goal" and not p.is_goalie: cel_t = 1.0 if p.team == sim.last_score_team else -1.0
+	cel += (cel_t - cel) * min(1.0, dt * 4)
+	if not face.is_empty():
+		var ex = max(0.7 if p.sprinting else 0.0, p.effort * 0.5); var br = 0.5 + 0.5 * sin(now * 6.0 * (1 + ex) + p.num)
+		var mo_t = ex * 0.35 * br + (0.45 if swing > 0.3 else 0.0) + (0.55 * cel * (0.6 + 0.4 * sin(now * 12.0)) if cel > 0 else 0.0)
+		var ms_t = 0.9 * cel if cel > 0 else (0.0 if cel < 0 else 0.08)
+		mo += (mo_t - mo) * min(1.0, dt * 10); ms += (ms_t - ms) * min(1.0, dt * 4)
+		for f in face:
+			var io = f.find_blend_shape_by_name("mouthOpen")
+			if io >= 0: f.set_blend_shape_value(io, mo)
+			var isn = f.find_blend_shape_by_name("mouthSmile")
+			if isn >= 0: f.set_blend_shape_value(isn, ms)
+	if cel > 0: hip_y += 0.06 * cel; lean *= 1 - 0.7 * cel
+	elif cel < 0: lean += 0.25 * (-cel)
+	var shift_x = -0.1 * cw + 0.14 * swing; var shift_z = 0.09 * cw - 0.08 * swing
+	var sway = sin(ph) * 0.06 * A if not p.is_goalie else 0.0
+	model.position = w2l(shift_x, 0, shift_z + roll * 0.3 + sway)
+	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z))
+	if not p.is_goalie:
+		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, sin(ph) * 0.1 * A) * rq.Hips)
+	var sl = func(f): return dir_w(sin(lean * f), cos(lean * f), sin(roll) * f * 1.3)
+	aim_bone("Spine", sl.call(0.45)); aim_bone("Spine1", sl.call(0.8)); aim_bone("Spine2", sl.call(1.0)); aim_bone("Neck", sl.call(0.15))
+	var breathe = sin(now * 2.1 + p.num) * 0.02
+	_post_rot("Spine1", cdir["Spine1"], sin(ph) * 0.14 * A + breathe)
+	# Schuss: Oberkörper dreht beim Ausholen zur Schlägerseite ein und beim Durchschwung heraus
+	if not p.is_goalie:
+		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)
+		var tw = 0.5 * cw * wsx - 0.55 * sin(min(1.0, swing) * PI * 0.5) * wsx * (1.0 if swing_type == "slap" else 0.6)
+		twist_s += (tw - twist_s) * min(1.0, dt * 14.0)
+		_post_rot("Spine1", cdir["Spine1"], twist_s * 0.45)
+		_post_rot("Spine2", cdir["Spine2"], twist_s * 0.55)
+	var bx2 = ball.x - p.x; var by2 = ball.y - p.y; var bd = sim.hyp(bx2, by2)
+	var lk = 0.0
+	if bd > 0.3: lk = wrap_pi(atan2(-by2, bx2) - yaw)
+	lk = clamp(lk, -1.1, 1.1) * (0.3 if abs(cel) > 0.05 else 1.0)
+	look += (lk - look) * min(1.0, dt * 6)
+	_post_rot("Neck", cdir["Neck"], look * 0.15)
+	_post_rot("Head", head_up_l, look * 0.8)
+	if cel < 0: _post_rot("Head", head_lat_l, 0.35 * (-cel))
+	# Beine (IK)
+	var legs = [["LeftUpLeg", "LeftLeg", "LeftFoot"], ["RightUpLeg", "RightLeg", "RightFoot"]]
+	for i in 2:
+		var s = -1.0 if i == 0 else 1.0; var f = feet[i]
+		var T = l2w(f[0], f[1], f[2])
+		var pole = dir_w(1, 0, s * ((0.6 + 0.8 * bf) if p.is_goalie else 0.3))
+		var knee = ik2(legs[i][0], legs[i][1], T, pole, len.leg1, len.leg2)
+		var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
+		var snap = A * 0.5 if (not p.is_goalie and phase > 0.48 and phase < 0.66) else 0.0
+		aim_bone(legs[i][2], dir_w(0.8, -0.55 - snap, s * 0.3 if p.is_goalie else s * 0.12))
+		skates[i].position = w2l(f[0], f[1] - 0.17, f[2])
+		skates[i].rotation = Vector3(0, s * (0.3 + 0.4 * bf) if p.is_goalie else s * 0.15 * A, 0)
+
+		if p.is_goalie:
+			var kl = to_local(knee)
+			var kw = Vector3(kl.z, kl.y, -kl.x)   # lokal -> Web-Lokal
+			_place_pad(pads[i], Vector3(kw.x + 0.02, kw.y + 0.1, kw.z), Vector3(f[0] + 0.03, f[1] - 0.12, f[2]))
+	# Schläger
+	var sh_x = 0.5 * sin(lean); var sh_y = hip_y + 0.5 * cos(lean)
+	var h = 1.0 if p.is_goalie else float(p.hand)
+	var cs = p.carry if ball.owner == p else 1.0
+	var ws = (-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side
+	var tx; var ty; var tz; var bx; var by; var bz; var one_hand = false
+	if not p.is_goalie:
+		one_hand = ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and kk > 0.55 and bd > 4
+		tx = sh_x + 0.06; ty = hip_y + 0.15; tz = -0.13; bx = 1.0; by = 0.02; bz = 0.3
+		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.9 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
+		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
+		if ctrl_charge and sim.charge_type == "wrist" and not (fk > 0.05):
+			bx = L3(bx, -0.42, cw); bz = L3(bz, ws * 0.5, cw); tx = L3(tx, sh_x + 0.02, cw); ty = L3(ty, hip_y + 0.32, cw); tz = L3(tz, ws * 0.05, cw)
+		elif ctrl_charge:
+			var wr = min(1.0, cw / 0.3); var sl2 = clamp((cw - 0.3) / 0.7, 0.0, 1.0)
+			bx = L3(bx, -0.38, wr); bz = L3(bz, ws * 0.45, wr); tx = L3(tx, sh_x + 0.05, wr); ty = L3(ty, hip_y + 0.32, wr); tz = L3(tz, ws * 0.02, wr)
+			if sl2 > 0:
+				bx = L3(bx, -0.5, sl2); by = L3(by, min(1.3, sh_y - 0.05), sl2); bz = L3(bz, ws * 0.55, sl2); ty = L3(ty, hip_y + 0.5, sl2); tz = L3(tz, ws * 0.12, sl2)
+		if swing > 0:
+			var f = sin(min(1.0, swing) * PI * 0.5); var slap = swing_type == "slap"
+			bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y) if slap else 0.8, f); bz = L3(bz, -ws * (0.35 if slap else 0.2), f)
+		if p.tk >= 0:
+			var u = min(1.0, p.tk / sim.TK[p.tk_kind].dur)
+			if p.tk_kind == "poke":
+				var e = sin(u * PI); bx = L3(bx, 1.55, e); by = 0.02; bz = L3(bz, 0.12, e); tx = L3(tx, sh_x + 0.6, e); ty = L3(ty, hip_y + 0.1, e); tz = L3(tz, 0.0, e)
+			else:
+				var a = L3(1.0, -1.0, u) * p.tkh * h; bx = cos(a) * 1.05; bz = sin(a) * 1.05; by = 0.02; tx = sh_x + 0.28; ty = hip_y + 0.14; tz = sin(a) * 0.25
+		bz *= h; tz *= h
+	else:
+		tx = sh_x + 0.38; ty = hip_y + 0.28; tz = 0.3; bx = 0.72; by = 0.02; bz = 0.06 + 0.12 * bf
+	if not p.is_goalie and ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0):
+		bz += h * sin(ph) * 0.06 * A; bx += cos(ph) * 0.04 * A
+	# Kelle flach am Boden: Schaft steht dann 40° (= 180° - Lie 140°) über dem Boden, die Hände sitzen tief
+	if not p.is_goalie and not (p.tk >= 0):
+		var nw = (1.0 - cw) * (1.0 - min(1.0, swing * 3.0))
+		if nw > 0.01:
+			var hdist = Vector2(bx - tx, bz - tz).length()
+			ty = L3(ty, by + tan(PI - Stick.LIE + 0.05) * max(hdist, 0.35), nw)
+	if cel > 0.05:
+		tx = L3(tx, sh_x + 0.15, cel); ty = L3(ty, sh_y + 0.75, cel); tz = L3(tz, -0.1 * h, cel); bx = L3(bx, 0.25, cel); by = L3(by, sh_y + 0.35, cel); bz = L3(bz, 0.45 * h, cel)
+	var fast = swing > 0 or p.tk >= 0 or ctrl_charge; var kk2 = min(1.0, dt * (24.0 if fast else 11.0))
+	var tgt = [tx, ty, tz, bx, by, bz]
+	if skv == null: skv = tgt.duplicate()
+	for i in 6: skv[i] += (tgt[i] - skv[i]) * kk2
+	tx = skv[0]; ty = skv[1]; tz = skv[2]; bx = skv[3]; by = skv[4]; bz = skv[5]
+	var hx = bx - tx; var hz = bz - tz; var hl = max(sqrt(hx * hx + hz * hz), 0.001); hx /= hl; hz /= hl
+	# einteiliger Schläger: Ferse am Boden, Schaft zeigt zur oberen Hand, Kelle liegt in Richtung (hx, hz)
+	var heel = Vector3(bx - hx * 0.06, by, bz - hz * 0.06)
+	var sdir = (Vector3(tx, ty, tz) - heel).normalized()
+	var hd = Vector3(hx, 0, hz)
+	var hperp = hd - sdir * hd.dot(sdir)
+	hperp = hperp.normalized() if hperp.length() > 0.01 else Vector3(1, 0, 0)
+	var e1 = sdir * cos(Stick.LIE) + hperp * sin(Stick.LIE)
+	var e2 = sdir * sin(Stick.LIE) - hperp * cos(Stick.LIE)
+	var e3 = e1.cross(e2)
+	var bas = Basis(w2l(e1.x, e1.y, e1.z), w2l(e2.x, e2.y, e2.z), w2l(e3.x, e3.y, e3.z))
+	stick_mi.transform = Transform3D(bas, w2l(heel.x, heel.y, heel.z))
+	var tl = Stick.top_local()
+	var TT = heel + e1 * tl.x + e2 * tl.y
+	var top = TT - sdir * 0.05; var low = TT - sdir * 0.27
+	var arms = [["LeftArm", "LeftForeArm", "LeftHand"], ["RightArm", "RightForeArm", "RightHand"]]
+	for i in 2:
+		var s = -1.0 if i == 0 else 1.0
+		var is_top = (i == 0) if h == 1 else (i == 1)
+		var hp = top if is_top else low
+		if one_hand and not is_top:
+			var sw = sin(ph + PI) * 0.35 * A; hp = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
+		if cel > 0.3 and not is_top: hp = Vector3(L3(hp.x, sh_x + 0.1, cel), L3(hp.y, sh_y + 0.7, cel), L3(hp.z, s * 0.35, cel))
+		if p.is_goalie and i == 0: hp = Vector3(sh_x + 0.38, hip_y + L3(0.3, 0.45, bf), L3(-0.4, -0.6, bf))
+		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
+		if not (one_hand and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
+			var g = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
+			g -= sdir * g.dot(sdir)
+			aim_bone(arms[i][2], dir_w(g.x, g.y, g.z).normalized())
+		else:
+			aim_bone(arms[i][2], dir_w(0.6, -0.8, s * 0.1).normalized())
+		if p.is_goalie and i == 0: trapper.position = w2l(hp.x + 0.05, hp.y, hp.z - 0.05)
+		elif not (one_hand and not is_top) and not (cel > 0.3 and not is_top):
+			var gw = l2w(hp.x, hp.y, hp.z); var sw2 = dir_w(sdir.x, sdir.y, sdir.z).normalized()
+			_grip(i, gw, sw2)
+			# zweiter Durchgang: Handgelenk so versetzen, dass die Handfläche (nicht das Gelenk) am Schaft liegt
+			var info = hand_info[i]
+			var hb := _bone_world_basis(info.hand)
+			var off: Vector3 = (hb * info.f_l).normalized() * 0.075 + (hb * info.n_l).normalized() * 0.03
+			for fi in finger_rest:
+				if _is_side_finger(fi[0], i): sk.set_bone_pose_rotation(fi[0], fi[1])
+			ik2(arms[i][0], arms[i][1], gw - off, dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
+			var g2 = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
+			g2 -= sdir * g2.dot(sdir)
+			aim_bone(arms[i][2], dir_w(g2.x, g2.y, g2.z).normalized())
+			_grip(i, gw, sw2)
+		else:
+			_curl(i, 0.45)
+
+func _post_rot(n: String, axis_local: Vector3, ang: float) -> void:
+	var i = B[n]
+	sk.set_bone_pose_rotation(i, sk.get_bone_pose_rotation(i) * Quaternion(axis_local, ang))
+
+
+# ---------- Hände: echter Griff um den Schaft ----------
+var finger_rest := []      # [Knochenindex, Ruhe-Rotation]
+var hand_info := []        # je Seite: {hand, f_l, n_l, fingers:[[idx..]], thumb:[idx..]}
+
+func _init_hands() -> void:
+	for side in ["Left", "Right"]:
+		var h = sk.find_bone(side + "Hand")
+		var g = sk.get_bone_global_rest(h)
+		var mid = sk.get_bone_global_rest(sk.find_bone(side + "HandMiddle1")).origin
+		var th = sk.get_bone_global_rest(sk.find_bone(side + "HandThumb1")).origin
+		var f = (mid - g.origin).normalized()
+		var sd = th - g.origin; sd = (sd - f * sd.dot(f)).normalized()
+		var n = f.cross(sd).normalized()
+		var om = MM * g.origin
+		var want = (MMi.basis * Vector3(-sign(om.x), -1, 0)).normalized()
+		if n.dot(want) < 0: n = -n
+		var inv = g.basis.orthonormalized().inverse()
+		var info = {"hand": h, "f_l": inv * f, "n_l": inv * n, "fingers": [], "thumb": []}
+		for fn in FINGERS:
+			var chain = []
+			for k in [1, 2, 3]:
+				var bi = sk.find_bone(side + "Hand" + fn + str(k))
+				if bi >= 0: chain.append(bi); finger_rest.append([bi, sk.get_bone_rest(bi).basis.get_rotation_quaternion()])
+			info.fingers.append(chain)
+		for k in [1, 2, 3]:
+			var bi = sk.find_bone(side + "HandThumb" + str(k))
+			if bi >= 0: info.thumb.append(bi); finger_rest.append([bi, sk.get_bone_rest(bi).basis.get_rotation_quaternion()])
+		hand_info.append(info)
+
+func _is_side_finger(bi: int, side: int) -> bool:
+	var info = hand_info[side]
+	if info.thumb.has(bi): return true
+	for c in info.fingers:
+		if c.has(bi): return true
+	return false
+
+func _bone_world_basis(i: int) -> Basis:
+	return (sk.global_transform.basis * sk.get_bone_global_pose(i).basis).orthonormalized()
+
+func _rot_world(i: int, axis: Vector3, ang: float) -> void:
+	if axis.length_squared() < 1e-8: return
+	var par = sk.get_bone_parent(i)
+	var pq: Quaternion = (sk.global_transform.basis * sk.get_bone_global_pose(par).basis).get_rotation_quaternion()
+	var cur: Quaternion = pq * sk.get_bone_pose_rotation(i)
+	var nw: Quaternion = Quaternion(axis.normalized(), ang) * cur
+	sk.set_bone_pose_rotation(i, (pq.inverse() * nw).normalized())
+
+## Hand so drehen, dass die Handfläche am Schaft anliegt, dann Finger um den Schaft schließen
+func _grip(side: int, hand_target: Vector3, shaft_dir: Vector3) -> void:
+	var info = hand_info[side]
+	var hb := _bone_world_basis(info.hand)
+	var f: Vector3 = (hb * info.f_l).normalized()
+	var n: Vector3 = (hb * info.n_l).normalized()
+	var hp := _bone_world(BN[8] if side == 0 else BN[11])
+	# Punkt auf der Schaftachse neben der Hand
+	var to_axis := hand_target - hp
+	to_axis -= shaft_dir * to_axis.dot(shaft_dir)
+	var want := to_axis - f * to_axis.dot(f)
+	if want.length() < 0.01:
+		want = (shaft_dir.cross(f)).normalized() * (1.0 if side == 0 else -1.0)
+	want = want.normalized()
+	var nn := (n - f * n.dot(f)).normalized()
+	var ang := atan2(f.dot(nn.cross(want)), nn.dot(want))
+	_rot_world(info.hand, f, ang)
+	_curl(side, 1.0)
+
+func _curl(side: int, amount: float) -> void:
+	var info = hand_info[side]
+	var hb := _bone_world_basis(info.hand)
+	var f: Vector3 = (hb * info.f_l).normalized()
+	var n: Vector3 = (hb * info.n_l).normalized()
+	var axis := f.cross(n).normalized()
+	var angs = [1.05, 1.3, 0.9]
+	for chain in info.fingers:
+		for k in chain.size():
+			_rot_world(chain[k], axis, angs[k] * amount)
+	var t_ang = [0.25, 0.55, 0.45]
+	for k in info.thumb.size():
+		var tb := _bone_world_basis(info.thumb[k])
+		var td := (tb * Vector3.UP).normalized()
+		_rot_world(info.thumb[k], td.cross(n).normalized(), t_ang[k] * amount)
