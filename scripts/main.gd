@@ -24,12 +24,13 @@ var refs = []              # zwei Hauptschiedsrichter
 var aux                    # Hilfsschiedsrichter am Kampfgericht
 var cam_focus = Vector3(20, 0, 10)
 var shake = 0.0
+var hitstop = 0.0     # kurzer Zeitlupen-Moment bei eigenem harten Schuss (Treffer-Gefühl)
 var low_quality = false
 var acc = 0.0
 const STEP := 1.0 / 60.0
 
 func _ready() -> void:
-	low_quality = OS.has_feature("mobile") or OS.has_feature("web") or RenderingServer.get_current_rendering_method() != "forward_plus"
+	low_quality = OS.has_feature("mobile") or OS.has_feature("web") or RenderingServer.get_current_rendering_method() != "forward_plus" or OS.get_cmdline_user_args().has("--low")
 	sim = Sim.new()
 	add_child(sim)
 	sim.event.connect(_on_sim_event)
@@ -241,7 +242,10 @@ func _process(dt: float) -> void:
 	sim.sprint_key = Input.is_action_pressed("sprint")
 	sim.backhand_key = Input.is_action_pressed("backhand")
 	touch.has_ball = sim.controlled != null and sim.ball.owner == sim.controlled
+	touch.set_charge(min(1.0, sim.charge_t / sim.CHARGE_T[sim.charge_type]) if sim.charging and sim.CHARGE_T.has(sim.charge_type) else -1.0, sim.charge_type)
 	if not ui.paused and sim.state != "menu" and sim.state != "end":
+		if hitstop > 0:
+			hitstop -= dt; dt *= 0.2
 		acc += dt
 		var n = 0
 		while acc >= STEP and n < 6:
@@ -346,6 +350,11 @@ func _on_ref(d: Dictionary) -> void:
 	if k == "goal":
 		get_tree().create_timer(0.22).timeout.connect(func(): audio.play("whistle", -6.0))
 
+## Vibration (Android-Browser + App; iPhone-Browser kann das nicht)
+func _buzz(ms: int) -> void:
+	if not ui.vibration: return
+	Input.vibrate_handheld(ms)
+
 func _on_sim_event(kind: String, d: Dictionary) -> void:
 	match kind:
 		"goal_so":
@@ -355,6 +364,7 @@ func _on_sim_event(kind: String, d: Dictionary) -> void:
 			crowd_hype = 1.0; crowd_jump = 1.0
 			replay_post = 50; replay_wait = 1.3
 			ui.goal(d.team, d.scorer)
+			_buzz(220 if d.team == 0 else 60)
 			audio.play("horn", -2.0); audio.cheer(1.0)
 		"popup": ui.popup(Vector3(d.x, 2.2, d.y), d.text, d.col)
 		"setpiece": ui.big(d.text, d.sub)
@@ -369,8 +379,12 @@ func _on_sim_event(kind: String, d: Dictionary) -> void:
 			match d.name:
 				"hit":
 					if v > 19: shake = max(shake, 0.15)
+					var c = sim.controlled
+					if c != null and Vector2(c.x - sim.ball.x, c.y - sim.ball.y).length() < 1.6:
+						_buzz(18 if v < 17 else 35)
+						if v > 19: hitstop = 0.07
 					audio.play("slap" if v > 17 else "hit", lerpf(-14.0, 0.0, clampf(v / 28.0, 0.0, 1.0)), randf_range(0.9, 1.1))
 				"bounce": audio.play("bounce", lerpf(-22.0, -6.0, clampf(v / 15.0, 0.0, 1.0)), randf_range(0.85, 1.15))
-				"post": audio.play("post", -3.0)
+				"post": audio.play("post", -3.0); _buzz(40)
 				"tick", "steal", "swoosh": audio.play("tick", -16.0, randf_range(0.8, 1.3))
 				"save": audio.cheer(0.45)

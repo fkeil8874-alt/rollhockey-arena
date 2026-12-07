@@ -35,6 +35,7 @@ func _input(e: InputEvent) -> void:
 				if e.position.distance_to(bt[k].pos) < bt[k].r * 1.15: hit = k
 			if hit != "":
 				held[e.index] = hit; pressed.emit(hit, true)
+				Input.vibrate_handheld(12)   # kurzes Feedback (Android; iOS-Browser ignoriert es)
 			elif e.position.x < size.x * 0.5 and joy_id < 0:
 				joy_id = e.index; joy_center = e.position; move = Vector2.ZERO
 		else:
@@ -49,8 +50,20 @@ func _input(e: InputEvent) -> void:
 		move = v
 		queue_redraw()
 
-func _process(_dt: float) -> void:
+var _last_key = ""
+var charge := -1.0        # Schuss-Aufladung 0..1 (-1 = lädt nicht)
+var charge_btn := ""
+
+func set_charge(c: float, kind: String) -> void:
+	if c < 0 and charge < 0: return
+	charge = c; charge_btn = kind
 	queue_redraw()
+
+func _process(_dt: float) -> void:
+	# Nur neu zeichnen, wenn sich etwas sichtbar ändert (spart auf dem Handy mehrere ms pro Bild)
+	var k = "%s|%s|%s|%d" % [has_ball, enabled, size, held.size()]
+	if k != _last_key:
+		_last_key = k; queue_redraw()
 
 func _draw() -> void:
 	if not enabled: return
@@ -72,3 +85,9 @@ func _draw() -> void:
 		var fs = int(b.r * 0.33)
 		var w = font.get_string_size(b.label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		draw_string(font, b.pos + Vector2(-w / 2, fs * 0.35), b.label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color("#111111") if on else Color.WHITE)
+		# Aufladering: füllt sich beim Halten, wird bei voller Kraft weiß und pulsiert
+		if charge >= 0 and k == charge_btn:
+			var full = charge >= 0.999
+			var col = Color.WHITE if full else b.col.lightened(0.3)
+			var wdt = 9.0 if not full else 9.0 + 3.0 * sin(Time.get_ticks_msec() * 0.03)
+			draw_arc(b.pos, b.r + 12, -PI / 2, -PI / 2 + TAU * charge, 64, col, wdt, true)

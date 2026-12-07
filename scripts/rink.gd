@@ -20,6 +20,57 @@ func build(lowq: bool) -> void:
 	_goal(0)
 	_goal(1)
 	_stands()
+	if low_quality: _merge_static()
+
+## Handy: alle festen Hallenteile mit gleichem Material zu EINEM Mesh zusammenfassen.
+## Aus ~200 einzelnen Draw-Calls werden so ein paar wenige. Schatten werfen sie dann nicht mehr
+## (nur Spieler und Ball), das halbiert die Arbeit im Schatten-Durchgang zusätzlich.
+func _merge_static() -> void:
+	var groups := {}
+	var victims := []
+	var stack: Array = get_children()
+	while stack.size() > 0:
+		var n = stack.pop_back()
+		stack.append_array(n.get_children())
+		if not (n is MeshInstance3D) or n.mesh == null or not n.visible or n.skeleton != NodePath(""): continue
+		if n.mesh is ArrayMesh and n.mesh.get_blend_shape_count() > 0: continue
+		var xf: Transform3D = global_transform.affine_inverse() * n.global_transform
+		var ok := true
+		var parts := []
+		for si in n.mesh.get_surface_count():
+			var mat = n.material_override
+			if mat == null: mat = n.get_surface_override_material(si)
+			if mat == null: mat = n.mesh.surface_get_material(si)
+			if n.mesh is ArrayMesh and n.mesh.surface_get_primitive_type(si) != Mesh.PRIMITIVE_TRIANGLES: ok = false; break
+			var arr = n.mesh.surface_get_arrays(si)
+			var fmt := ""
+			for ai in [Mesh.ARRAY_NORMAL, Mesh.ARRAY_TANGENT, Mesh.ARRAY_COLOR, Mesh.ARRAY_TEX_UV, Mesh.ARRAY_TEX_UV2]:
+				fmt += "1" if arr[ai] != null and arr[ai].size() > 0 else "0"
+			parts.append(["%d|%d|%s" % [mat.get_instance_id() if mat else 0, n.layers, fmt], mat, si])
+		if not ok: continue
+		for pp in parts:
+			if not groups.has(pp[0]): groups[pp[0]] = {"mat": pp[1], "layers": n.layers, "items": []}
+			groups[pp[0]].items.append([n.mesh, pp[2], xf])
+		victims.append(n)
+	var before := victims.size()
+	for k in groups:
+		var g = groups[k]
+		var am := ArrayMesh.new()
+		var st := SurfaceTool.new()
+		var count := 0
+		for it in g.items:
+			if count == 0: st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			st.append_from(it[0], it[1], it[2]); count += 1
+			if count >= 400:   # nicht zu große Brocken, damit Kamera-Culling noch greift
+				st.commit(am); st = SurfaceTool.new(); count = 0
+		if count > 0: st.commit(am)
+		var mi := MeshInstance3D.new()
+		mi.mesh = am; mi.material_override = g.mat; mi.layers = g.layers
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+	for v in victims:
+		v.get_parent().remove_child(v); v.queue_free()
+	print("Halle zusammengefasst: %d Teile -> %d Meshes" % [before, groups.size()])
 
 func _mat(c, rough := 0.6, metal := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -82,8 +133,8 @@ func _environment() -> void:
 	# jeder Spieler wirft mehrere schwache Schatten (typischer TV-Look)
 	# Handy-Stufe: keine Strahler (jeder kostet auf dem ganzen Boden Rechenzeit) – dafür helleres Haupt- und Umgebungslicht
 	if low_quality:
-		sun.light_energy = 1.05
-		env.ambient_light_energy = 0.62
+		sun.light_energy = 0.72
+		env.ambient_light_energy = 0.42
 		env.glow_enabled = false
 		env.fog_enabled = false
 		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL

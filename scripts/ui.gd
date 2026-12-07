@@ -6,6 +6,7 @@ const TeamsDB = preload("res://scripts/teams.gd")
 var game
 var sim
 var paused = false
+var vibration := true   # Handy-Vibration bei Schuss, Pfosten, Tor
 var menu: Control
 var pause_box: Control
 var end_box: Control
@@ -254,7 +255,13 @@ func _build_hud() -> void:
 	_build_lower_third()
 	info_lbl = _label("", 16, Color("#cbd5e1"))
 	info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	info_lbl.position = Vector2(20, 66); info_lbl.custom_minimum_size = Vector2(600, 0)
+	info_lbl.position = Vector2(20, 64)
+	# Nur bei Bedarf eingeblendet (Teamfouls ab 3, 45-s-Uhr in den letzten 10 s, Unterzahl) – als dunkle TV-Plakette
+	var isb := StyleBoxFlat.new(); isb.bg_color = Color(0.03, 0.05, 0.1, 0.78)
+	isb.set_corner_radius_all(4); isb.content_margin_left = 10; isb.content_margin_right = 10
+	isb.content_margin_top = 3; isb.content_margin_bottom = 3
+	info_lbl.add_theme_stylebox_override("normal", isb)
+	info_lbl.add_theme_color_override("font_color", Color("#f8fafc"))
 	hud.add_child(info_lbl)
 	big_lbl = _label("", 96, Color("#4cc9f0"))
 	big_lbl.set_anchors_preset(Control.PRESET_CENTER); big_lbl.position = Vector2(-500, -110); big_lbl.custom_minimum_size = Vector2(1000, 0)
@@ -368,18 +375,19 @@ func update_hud(dt: float) -> void:
 		bug_hc.color = Color(sim.team(0).c1); bug_ac.color = Color(sim.team(1).c1)
 		var parts = []
 		for k in 2:
-			var tf = "TF %s %d" % [sim.team(k).id, sim.team_fouls[k]]
-			if sim.direct_next(k): tf += " ⚠"
-			parts.append(tf)
-		var extra = ""
+			if sim.team_fouls[k] >= 3 or sim.direct_next(k):
+				parts.append("Teamfouls %s: %d" % [sim.team(k).id, sim.team_fouls[k]] + ("  ⚠ nächstes = Direkter" if sim.direct_next(k) else ""))
 		for k in 2:
 			if not sim.inf[k].is_empty():
-				extra += "   ▼ %s Unterzahl %ds" % [sim.team(k).id, ceil(sim.inf[k][0])] + (" (+%d)" % (sim.inf[k].size() - 1) if sim.inf[k].size() > 1 else "")
-		var ang = ""
+				parts.append("▼ %s Unterzahl %ds" % [sim.team(k).id, ceil(sim.inf[k][0])] + (" (+%d)" % (sim.inf[k].size() - 1) if sim.inf[k].size() > 1 else ""))
 		if sim.so == null and sim.poss_team >= 0:
-			ang = "   45s: %d" % int(max(0, 45 - sim.poss_t))
-			if sim.dz_on: ang += "   eigene Hälfte: %d" % int(max(0.0, sim.dz_lim - sim.dz_t) + 0.99)
-		info_lbl.text = "%s     %s%s%s" % [parts[0], parts[1], ang, extra]
+			var left = int(max(0, 45 - sim.poss_t))
+			if left <= 10: parts.append("⏱ Angriffszeit %d" % left)
+			if sim.dz_on:
+				var dz = int(max(0.0, sim.dz_lim - sim.dz_t) + 0.99)
+				if dz <= 4: parts.append("Raus aus der eigenen Hälfte: %d" % dz)
+		info_lbl.text = "   ·   ".join(parts)
+		info_lbl.visible = parts.size() > 0
 	big_t -= dt
 	big_lbl.visible = big_t > 0; sub_lbl.visible = big_t > 0
 	# Bauchbinde einschieben / ausblenden
