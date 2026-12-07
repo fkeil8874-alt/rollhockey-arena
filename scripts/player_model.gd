@@ -64,6 +64,8 @@ var look = 0.0
 var skv = null
 var mo = 0.0
 var ms = 0.0
+var start_k = 0.0
+const TOE_SIGN := 1.0       # Vorzeichen der V-Stellung (falls die Füße nach innen zeigen: -1)
 var F = Vector3.RIGHT
 var R = Vector3.BACK
 const U := Vector3.UP
@@ -97,6 +99,7 @@ func _ready() -> void:
 	head_lat_l = (hb * (MMi.basis * Vector3.RIGHT)).normalized()
 	len = {"leg1": _rest_dist("LeftUpLeg", "LeftLeg"), "leg2": _rest_dist("LeftLeg", "LeftFoot"), "arm1": _rest_dist("LeftArm", "LeftForeArm"), "arm2": _rest_dist("LeftForeArm", "LeftHand")}
 	_init_hands()
+	_init_feet()
 	scl = 0.96 + float((p.num * 37 + p.team * 11) % 9) / 100.0
 	model.scale = Vector3.ONE * scl
 	for k in len: len[k] *= scl
@@ -304,6 +307,38 @@ func _build_gear(T, M) -> void:
 	stick_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(stick_mi)
 
+## ---------- Füße / Rollschuhe ----------
+## Der Rollschuh ist fest mit dem Fußknochen verbunden. Statt den Fuß nur grob "zu zielen" (dann erbt er die Schräglage
+## des Unterschenkels und der Schuh kippt), wird die komplette Fußausrichtung gesetzt: Sohle waagerecht, Richtung = Laufrichtung
+## + leichte V-Stellung, Kante nur beim Abdruck/in Kurven. Grundlage: Trainerunterlagen (Schulter-Knie-Zehe auf einer Linie).
+const GAME_FOOT_PITCH := 0.6025          # atan2(0.55, 0.8): so wurde der Rollschuh in build_human.py ausgerichtet
+var foot_level := []                     # je Fuß: Modell-Raum-Basis, bei der der Rollschuh flach steht und nach +Z zeigt
+var foot_parent := []
+
+func _init_feet() -> void:
+	foot_level = []; foot_parent = []
+	for side in ["Left", "Right"]:
+		var fb := sk.find_bone(side + "Foot"); var tb := sk.find_bone(side + "ToeBase")
+		var Bm: Basis = (MM.basis * sk.get_bone_global_rest(fb).basis).orthonormalized()
+		var d: Vector3 = MM * sk.get_bone_global_rest(tb).origin - MM * sk.get_bone_global_rest(fb).origin
+		var dh := Vector3(d.x, 0, d.z).normalized()
+		var rest_pitch := atan2(-d.y, Vector2(d.x, d.z).length())
+		var a := Vector3.UP.cross(dh).normalized()
+		var L0 := Basis(a, GAME_FOOT_PITCH - rest_pitch) * Bm          # Fuß so geneigt wie im Spiel -> Schuh flach
+		L0 = Basis(Vector3.UP, -atan2(dh.x, dh.z)) * L0                 # Ruhe-Fußrichtung herausrechnen -> zeigt nach +Z
+		foot_level.append(L0.orthonormalized())
+		foot_parent.append(sk.get_bone_parent(fb))
+
+## heading: Drehung um die Hochachse (Modell-Raum, + = nach links), pitch: Spitze runter (+), roll: Kippen nach außen (+ = links)
+func _set_foot(i: int, heading: float, pitch: float, roll_: float) -> void:
+	var fb: int = B["LeftFoot" if i == 0 else "RightFoot"]
+	var fw := Vector3(sin(heading), 0, cos(heading))
+	var lat := Vector3.UP.cross(fw).normalized()
+	var D: Basis = Basis(fw, roll_) * Basis(lat, pitch) * Basis(Vector3.UP, heading) * foot_level[i]
+	var Ds: Basis = (MMi.basis * D).orthonormalized()
+	var pg: Basis = sk.get_bone_global_pose(foot_parent[i]).basis.orthonormalized()
+	sk.set_bone_pose_rotation(fb, (pg.inverse() * Ds).get_rotation_quaternion())
+
 ## Handschuh: Polster auf dem Handrücken und auf jedem Fingerglied (bewegen sich mit den Fingerknochen)
 func _rest_m(bone: String) -> Vector3:
 	return MM * sk.get_bone_global_rest(sk.find_bone(bone)).origin
@@ -480,7 +515,10 @@ func update_pose(dt: float, now: float) -> void:
 	var glide = not p.is_goalie and eff < 0.2 and sp > 1
 	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
 	amp += (amp_t - amp) * min(1.0, dt * 5)
-	var freq = 0.95 + 0.85 * eff + (0.25 if p.sprinting else 0.0)
+	# Antritt aus dem Stand: Laufen auf den Stoppern (kurze, schnelle Schritte, Spitzen nach außen, Fersen hoch)
+	var start_t = 0.0 if (p.is_goalie or stopping) else clamp((p.effort - 0.45) / 0.4, 0.0, 1.0) * clamp(1.0 - sp / 3.8, 0.0, 1.0)
+	start_k += (start_t - start_k) * min(1.0, dt * 8)
+	var freq = 0.95 + 0.85 * eff + (0.25 if p.sprinting else 0.0) + 1.5 * start_k
 	if amp > 0.04: ph += TAU * freq * dt
 	var hip_y: float; var lean: float
 	var feet = []
@@ -497,11 +535,12 @@ func update_pose(dt: float, now: float) -> void:
 			var s = -1.0 if i == 0 else 1.0
 			var fx: float; var fy: float; var fz: float
 			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
+			var spread = 0.4 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
 			if phase < 0.62:
-				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.13 + 0.4 * u * A); fy = 0.0
+				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.13 + spread * u * A); fy = 0.0
 			else:
 				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
-				fx = L3(-0.3, 0.12, e) * A; fz = s * (0.13 + 0.4 * (1 - e) * A); fy = sin(u * PI) * 0.07 * A
+				fx = L3(-0.3, 0.12, e) * A; fz = s * (0.13 + spread * (1 - e) * A); fy = sin(u * PI) * (0.07 + 0.08 * start_k) * A
 			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
 			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
 				var u = (phase - 0.62) / 0.38; var cr = sin(u * PI)
@@ -571,11 +610,20 @@ func update_pose(dt: float, now: float) -> void:
 	for i in 2:
 		var s = -1.0 if i == 0 else 1.0; var f = feet[i]
 		var T = l2w(f[0], f[1], f[2])
-		var pole = dir_w(1, 0, s * ((0.6 + 0.8 * bf) if p.is_goalie else 0.3))
-		var knee = ik2(legs[i][0], legs[i][1], T, pole, len.leg1, len.leg2)
 		var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
 		var snap = A * 0.5 if (not p.is_goalie and phase > 0.48 and phase < 0.66) else 0.0
-		aim_bone(legs[i][2], dir_w(0.8, -0.55 - snap, s * 0.3 if p.is_goalie else s * 0.12))
+		# Fußrichtung (Modell-Raum, + = links): leichte V-Stellung, beim Antritt weiter offen, beim Seitbremsen quer
+		var toe_out = (0.3 + 0.4 * bf) if p.is_goalie else (0.12 + 0.5 * start_k)
+		var heading = -s * toe_out * TOE_SIGN + 0.42 * stop * stop_side
+		var push = 1.0 if (not p.is_goalie and phase < 0.62) else 0.0
+		var f_pitch = 0.5 * start_k + 0.6 * snap
+		var f_roll = -s * 0.16 * A * push + roll * 0.85 + (stop * stop_side * 0.25)
+		# Knie zeigt über die Fußspitze (Schulter-Knie-Zehe auf einer Linie)
+		var hw = Vector3(sin(heading), 0, cos(heading))      # Modell-Raum
+		var pole = (global_transform.basis * (model.transform.basis * hw)).normalized() if not p.is_goalie else dir_w(1, 0, s * (0.6 + 0.8 * bf))
+		var knee = ik2(legs[i][0], legs[i][1], T, pole, len.leg1, len.leg2)
+		if foot_level.size() == 2: _set_foot(i, heading, f_pitch, f_roll)
+		else: aim_bone(legs[i][2], dir_w(0.8, -0.55 - snap, s * 0.3 if p.is_goalie else s * 0.12))
 		if i < skates.size():
 			skates[i].position = w2l(f[0], f[1] - 0.17, f[2])
 			skates[i].rotation = Vector3(0, s * (0.3 + 0.4 * bf) if p.is_goalie else s * 0.15 * A, 0)

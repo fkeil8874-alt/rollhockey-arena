@@ -530,7 +530,7 @@ func skate_to(p, wx: float, wy: float, dt: float, max_s: float) -> void:
 	var v = hyp(p.vx, p.vy); var wm = hyp(wx, wy)
 	var eff := 0.0; var brk := 0.0; var lat := 0.0
 	if wm < 0.15:
-		var dec = min(v, 1.7 * dt)
+		var dec = min(v, 1.0 * dt)           # Rollen laufen frei aus (kaum Rollwiderstand)
 		if v > 1e-4: p.vx -= p.vx / v * dec; p.vy -= p.vy / v * dec
 	elif v < 0.9:
 		var dvx = wx - p.vx; var dvy = wy - p.vy; var m = hyp(dvx, dvy); var l = 10 * dt
@@ -540,7 +540,8 @@ func skate_to(p, wx: float, wy: float, dt: float, max_s: float) -> void:
 		var ux = p.vx / v; var uy = p.vy / v
 		var dvx = wx - p.vx; var dvy = wy - p.vy
 		var par = dvx * ux + dvy * uy; var qx = dvx - par * ux; var qy = dvy - par * uy
-		var acc_max = max(2.2, 8.5 - 5.5 * v / max(max_s, 0.1)); var brake_max := 13.0; var turn_max = 16.0 if v < 3.5 else 11.0
+		# Antritt bis ~7 m/s², oben heraus flacher; Seitbremsung ~0,85 g (Rollen haften auf Parkett)
+		var acc_max = max(2.0, 7.0 - 4.8 * v / max(max_s, 0.1)); var brake_max := 8.5; var turn_max = 15.0 if v < 3.5 else 10.0
 		if par > 0:
 			var l = acc_max * dt; eff = min(1.0, par / l); par = min(par, l)
 		else:
@@ -920,7 +921,7 @@ func user_control(p, dt: float) -> void:
 	var want_sprint = (mi.m > 0.95 or sprint_key) and mi.m > 0.3
 	p.sprinting = want_sprint and p.stamina > 0.05
 	p.stamina = clamp(p.stamina + (-0.38 if p.sprinting else 0.2) * dt, 0.0, 1.0)
-	var ms = p.max_s * 1.05 * (0.92 if ball.owner == p else 1.0) * (1.25 if p.sprinting else 1.0) * (0.55 if charging else 1.0)
+	var ms = p.max_s * 1.05 * (0.92 if ball.owner == p else 1.0) * (1.12 if p.sprinting else 1.0) * (0.55 if charging else 1.0)
 	skate_to(p, mi.x * ms, mi.y * ms, dt, ms)
 	if charging: charge_t += dt
 
