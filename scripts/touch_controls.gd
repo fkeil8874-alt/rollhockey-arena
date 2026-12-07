@@ -11,6 +11,7 @@ var joy_id = -1
 var joy_center = Vector2.ZERO
 var held = {}             # touch index -> button name
 const JOY_R := 85.0
+const FONT = preload("res://fonts/BarlowCondensed-BlackItalic.ttf")
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -19,10 +20,10 @@ func _buttons() -> Dictionary:
 	var s = size
 	var u = clamp(s.y / 720.0, 0.6, 1.4)
 	return {
-		"slap": {"pos": Vector2(s.x - 120 * u, s.y - 120 * u), "r": 74 * u, "label": "SCHUSS" if has_ball else "STOCHERN", "col": Color("#ffb703") if has_ball else Color("#ef476f")},
-		"wrist": {"pos": Vector2(s.x - 120 * u, s.y - 285 * u), "r": 58 * u, "label": "SCHLENZEN" if has_ball else "FEGEN", "col": Color("#4ade80") if has_ball else Color("#f59e0b")},
-		"pass": {"pos": Vector2(s.x - 275 * u, s.y - 90 * u), "r": 60 * u, "label": "PASS" if has_ball else "WECHSEL", "col": Color("#4cc9f0")},
-		"trick": {"pos": Vector2(s.x - 265 * u, s.y - 235 * u), "r": 46 * u, "label": "TRICK", "col": Color("#c084fc")},
+		"slap": {"pos": Vector2(s.x - 120 * u, s.y - 120 * u), "r": 74 * u, "label": "SCHUSS" if has_ball else "STOCHERN", "col": Color("#d4ff00") if has_ball else Color("#ff4d6d")},
+		"wrist": {"pos": Vector2(s.x - 120 * u, s.y - 285 * u), "r": 58 * u, "label": "SCHLENZEN" if has_ball else "FEGEN", "col": Color("#ffffff") if has_ball else Color("#ffb020")},
+		"pass": {"pos": Vector2(s.x - 275 * u, s.y - 90 * u), "r": 60 * u, "label": "PASS" if has_ball else "WECHSEL", "col": Color("#5ad1ff")},
+		"trick": {"pos": Vector2(s.x - 265 * u, s.y - 235 * u), "r": 46 * u, "label": "TRICK", "col": Color("#b892ff")},
 	}
 
 func _input(e: InputEvent) -> void:
@@ -67,7 +68,7 @@ func _process(_dt: float) -> void:
 
 func _draw() -> void:
 	if not enabled: return
-	var font = ThemeDB.fallback_font
+	var font = FONT
 	if joy_id >= 0:
 		draw_circle(joy_center, JOY_R, Color(0.03, 0.05, 0.1, 0.5))
 		draw_arc(joy_center, JOY_R, 0, TAU, 48, Color(1, 1, 1, 0.5), 2.0)
@@ -80,9 +81,9 @@ func _draw() -> void:
 	for k in bt:
 		var b = bt[k]
 		var on = held.values().has(k)
-		draw_circle(b.pos, b.r, b.col if on else Color(0.03, 0.05, 0.1, 0.62))
+		draw_circle(b.pos, b.r, b.col if on else Color(0.03, 0.035, 0.05, 0.6))
 		draw_arc(b.pos, b.r, 0, TAU, 48, b.col, 3.0)
-		var fs = int(b.r * 0.33)
+		var fs = int(b.r * 0.4)
 		var w = font.get_string_size(b.label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		draw_string(font, b.pos + Vector2(-w / 2, fs * 0.35), b.label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color("#111111") if on else Color.WHITE)
 		# Aufladering: füllt sich beim Halten, wird bei voller Kraft weiß und pulsiert
