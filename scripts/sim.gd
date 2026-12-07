@@ -57,6 +57,8 @@ class P:
 	var tackling := false
 	var trick_cd := 0.0
 	var fake_t := 0.0
+	var fb_t := 0.0          # Doppel-Bremsung (Finte): Bremsen zur einen, dann zur anderen Seite
+	var fb_side := 1.0
 	var spin_t := 0.0
 	var spin_dir := 1
 	var tunnel_t := 0.0
@@ -786,6 +788,16 @@ func ai_carry(p, dt: float) -> void:
 	for q in players:
 		if q.team != t and not q.is_goalie: near_opp = min(near_opp, hyp(q.x - p.x, q.y - p.y))
 	var front = (gx - p.x) * dir; var dG = hyp(gx - p.x, gy - p.y)
+	# Doppel-Bremsung als Finte gegen einen nahen Verteidiger (Lehrunterlage: L-R / R-L mit dem Ziel zu täuschen)
+	if p.fb_t > 0:
+		p.fb_t -= dt
+		if p.fb_t < 0.3 and p.fb_side == p.get_meta("fb0", 1.0): p.fb_side = -p.fb_side
+		if p.fb_t > 0.18:
+			skate_to(p, 0.0, 0.0, dt, p.max_s); p.brake = 1.0; return
+		var rxp = -p.fy * p.fb_side; var ryp = p.fx * p.fb_side
+		skate_to(p, (p.fx * 0.6 + rxp) * p.max_s, (p.fy * 0.6 + ryp) * p.max_s, dt, p.max_s); return
+	if near_opp < 2.4 and near_opp > 1.0 and hyp(p.vx, p.vy) > 3.0 and randf() < 0.22 * dt * (1 + settings.diff):
+		p.fb_t = 0.6; p.fb_side = 1.0 if randf() < 0.5 else -1.0; p.set_meta("fb0", p.fb_side); _fool(p, 2.5, 0.6); return
 	if front > 0.8 and dG < 11 and p.hold_time > 0.3:
 		var ang = abs(atan2(gy - p.y, front))
 		if ang < 1.0:

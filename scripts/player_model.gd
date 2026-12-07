@@ -65,6 +65,10 @@ var skv = null
 var mo = 0.0
 var ms = 0.0
 var start_k = 0.0
+var feint_t := 0.0          # Körpertäuschung (mit/ohne Ball): erst Gewicht zur Täuschseite, dann weg
+var feint_side := 1.0
+var last_lat := 0.0
+var def_k := 0.0            # Abwehrhaltung gegen den Ballführer
 const TOE_SIGN := 1.0       # Vorzeichen der V-Stellung (falls die Füße nach innen zeigen: -1)
 var F = Vector3.RIGHT
 var R = Vector3.BACK
@@ -500,9 +504,22 @@ func update_pose(dt: float, now: float) -> void:
 		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type; swing_side = -1.0 if p.carry < -0.15 else 1.0
 	var stopping = not p.is_goalie and p.brake > 0.45 and sp > 2.2
 	if stopping and abs(p.lat_a) > 0.5: stop_side = sign(p.lat_a)
+	if p.fb_t > 0: stop_side = p.fb_side
 	stop = clamp(stop + (dt * 6 if stopping else -dt * 3), 0.0, 1.0)
 	var roll_t = 0.0 if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
 	roll += (roll_t - roll) * min(1.0, dt * 6)
+	# Körpertäuschung: schneller Seitenwechsel (Zieher, Haken, Richtungswechsel ohne Ball) -> erst Schulter zur einen,
+	# dann explosiv zur anderen Seite (Lehrunterlage: Finte zur Gegenseite des Verteidigers, mit Tempo-/Richtungswechsel)
+	var la = p.lat_a
+	if not p.is_goalie and feint_t <= 0 and abs(la) > 5.0 and last_lat * la < 0 and abs(last_lat) > 2.5:
+		feint_t = 0.4; feint_side = sign(la)
+	if abs(la) > 2.5: last_lat = la
+	var f_off = 0.0
+	if feint_t > 0:
+		feint_t -= dt
+		var fe = 1.0 - feint_t / 0.4
+		f_off = -feint_side * 0.32 * sin(fe * TAU) * (1.0 - fe * 0.3)
+	roll += f_off * min(1.0, dt * 30)
 	position = Vector3(p.x, 0, p.y)
 	var yaw_t = atan2(-p.fy, p.fx) + stop * 1.15 * stop_side
 	if yaw == null: yaw = yaw_t
@@ -529,6 +546,12 @@ func update_pose(dt: float, now: float) -> void:
 		lean = 0.95 + 0.1 * kk + 0.06 * eff + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
 		lean = min(lean, 1.1)
+		# Abwehr gegen den Ballführer: tiefer, Gewicht vorn, Schläger flach am Boden vor dem Gegner
+		var bo = sim.ball.owner
+		var def_t = 0.0
+		if bo != null and bo.team != p.team and sim.hyp(bo.x - p.x, bo.y - p.y) < 4.5: def_t = 1.0
+		def_k += (def_t - def_k) * min(1.0, dt * 5)
+		hip_y -= 0.05 * def_k; lean += 0.05 * def_k
 		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
 		lean += 0.22 * tk_e; hip_y -= 0.07 * tk_e
 		for i in 2:
@@ -543,8 +566,13 @@ func update_pose(dt: float, now: float) -> void:
 				fx = L3(-0.3, 0.12, e) * A; fz = s * (0.13 + spread * (1 - e) * A); fy = sin(u * PI) * (0.07 + 0.08 * start_k) * A
 			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
 			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
+				# äußeres Bein: über und vor den inneren Schuh setzen
 				var u = (phase - 0.62) / 0.38; var cr = sin(u * PI)
-				fz = L3(fz, -s * 0.12, cr * turn); fx += 0.08 * cr * turn; fy += 0.03 * cr * turn
+				fz = L3(fz, -s * 0.2, cr * turn); fx += 0.14 * cr * turn; fy += 0.05 * cr * turn
+			elif turn > 0 and phase < 0.62 and sign(p.lat_a) == s:
+				# inneres Bein: zweiter Abdruck unter dem Körper hindurch nach außen
+				var u = phase / 0.62
+				fz = L3(fz, -s * 0.22, sin(u * PI * 0.5) * turn * 0.85); fx = L3(fx, -0.05, turn * 0.5)
 			fx = L3(fx, 0.3 if s < 0 else -0.25, stop); fz = L3(fz, s * 0.32, stop)
 			var st = max(cw, swing)
 			if st > 0:
@@ -581,7 +609,7 @@ func update_pose(dt: float, now: float) -> void:
 	if cel > 0: hip_y += 0.06 * cel; lean *= 1 - 0.7 * cel
 	elif cel < 0: lean += 0.25 * (-cel)
 	var shift_x = -0.1 * cw + 0.14 * swing; var shift_z = 0.09 * cw - 0.08 * swing
-	var sway = sin(ph) * 0.06 * A if not p.is_goalie else 0.0
+	var sway = (sin(ph) * 0.06 * A if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
 	model.position = w2l(shift_x, 0, shift_z + roll * 0.3 + sway)
 	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z))
 	if not p.is_goalie:
@@ -643,6 +671,10 @@ func update_pose(dt: float, now: float) -> void:
 		tx = sh_x + 0.06; ty = hip_y + 0.15; tz = -0.13; bx = 1.0; by = 0.02; bz = 0.3
 		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.9 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
 		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
+		if def_k > 0.05 and ball.owner != p:
+			one_hand = false
+			bx = L3(bx, 1.28, def_k); by = L3(by, 0.0, def_k); bz = L3(bz, 0.08, def_k)
+			tx = L3(tx, sh_x + 0.1, def_k); ty = L3(ty, hip_y + 0.08, def_k); tz = L3(tz, -0.08, def_k)
 		if ctrl_charge and sim.charge_type == "wrist" and not (fk > 0.05):
 			bx = L3(bx, -0.42, cw); bz = L3(bz, ws * 0.5, cw); tx = L3(tx, sh_x + 0.02, cw); ty = L3(ty, hip_y + 0.32, cw); tz = L3(tz, ws * 0.05, cw)
 		elif ctrl_charge:

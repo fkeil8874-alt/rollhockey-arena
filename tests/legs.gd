@@ -21,7 +21,7 @@ func _shot(p, side_ang: float, dist: float, h: float):
 func _process(_dt):
 	f += 1
 	if f == 10: main.ui._start()
-	var times = {150: [PI / 2, 2.0, 0.55], 175: [PI / 2, 2.0, 0.55], 230: [0.35, 2.2, 0.6], 300: [PI / 2, 2.0, 0.55], 360: [PI * 0.75, 2.2, 0.6], 420: [-PI / 2, 2.0, 0.55], 480: [0.0, 2.4, 0.7], 540: [PI / 2, 2.0, 0.55]}
+	var times = {150: [PI / 2, 2.0, 0.55], 185: [0.4, 2.4, 0.8], 230: [0.35, 2.2, 0.6], 300: [PI / 2, 2.4, 0.7], 360: [PI * 0.75, 2.2, 0.6], 425: [-PI / 2, 2.2, 0.7], 470: [0.0, 2.6, 0.9], 520: [0.0, 2.6, 0.9]}
 	if times.has(f):
 		var p = main.sim.controlled
 		if p == null: p = main.sim.players[1]
@@ -30,6 +30,8 @@ func _process(_dt):
 	if f > 20 and f < 600:
 		# eigener Spieler: abwechselnd Antritt, Sprint, Kurve, Bremsen
 		var ph = (f / 70) % 4
-		main.touch.move = [Vector2(1, 0), Vector2(1, 0.2), Vector2(0.2, 1), Vector2(-1, 0)][ph]
+		var mv = [Vector2(1, 0), Vector2(0.7, 0.7), Vector2(0.2, 1), Vector2(-1, 0)][ph]
+		if f > 440: mv = Vector2(0.6, 1.0 if (f / 14) % 2 == 0 else -1.0)   # Zickzack = Täuschungen
+		main.touch.move = mv
 	if f == 620: return true
 	return false
