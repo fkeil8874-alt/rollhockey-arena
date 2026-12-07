@@ -34,6 +34,8 @@ var blade1: MeshInstance3D
 var blade2: MeshInstance3D
 var tape: MeshInstance3D
 var stick_mi: MeshInstance3D
+var stick_lie := 0.0
+var stick_top := Vector3.ZERO
 var MM := Transform3D()
 var MMi := Transform3D()
 var up_s := Vector3.UP
@@ -55,6 +57,7 @@ var swing_type = "wrist"
 var swing_side = 1.0
 var last_swing = 0
 var bf = 0.0
+var pant := 0.0          # Torwart: Pantalla (Vorzeichen = Seite, Betrag = wie weit unten)
 var fs = null
 var hip_s = null
 var lean_s = 0.0
@@ -84,10 +87,10 @@ func _ready() -> void:
 	var c1 = _real(Color(T.c1)); var c2 = _real(Color(T.c2))
 	var kk = float((p.num * 13 + p.team * 7) % 7) / 6.0
 	var skin = Vector3(1.0, 0.97, 0.95).lerp(Vector3(0.9, 0.84, 0.8), kk * 0.6)
-	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.darkened(0.4), "skin": skin,
+	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.lightened(0.1) if p.is_goalie else c1.darkened(0.4), "skin": skin,
 		"wheel": Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)}
 	var variant = (p.num * 7 + p.team * 5 + p.name.length())
-	var av = Avatar.create_mh(self, variant, colors) if USE_MH else Avatar.create(self, variant % 2, colors)
+	var av = Avatar.create_mh(self, variant, colors, p.is_goalie) if USE_MH else Avatar.create(self, variant % 2, colors)
 	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
 	up_s = (MMi.basis * Vector3.UP).normalized()
 	for n in BN:
@@ -289,8 +292,9 @@ func _build_gear(T, M) -> void:
 			var pd: Node3D = gear("goalie_pad"); add_child(pd)
 			_recolor(pd, {"TEAM": Color(T.c1)})
 			pads.append(pd)
-		trapper = gear("goalie_blocker"); add_child(trapper)
-		_recolor(trapper, {"TEAM": Color(T.c1)})
+		if not USE_MH:      # MakeHuman-Torwart trägt Rollhockey-Torwarthandschuhe als Teil der Figur (kein Eishockey-Blocker)
+			trapper = gear("goalie_blocker"); add_child(trapper)
+			_recolor(trapper, {"TEAM": Color(T.c1)})
 	# Handschuh-Stulpen am Handgelenk (Feldspieler und Torwart-Stockhand), Achse entlang des Unterarms
 	for side in ["Left", "Right"]:
 		if p.is_goalie and side == "Left": continue
@@ -308,7 +312,8 @@ func _build_gear(T, M) -> void:
 		_recolor(cf, {"TEAM": gcol})
 		_build_glove(side, gcol)
 	stick_mi = MeshInstance3D.new()
-	stick_mi.mesh = Stick.mesh(Color(T.c1))
+	stick_mi.mesh = Stick.mesh(Color(T.c1), p.is_goalie)
+	stick_lie = Stick.lie(p.is_goalie); stick_top = Stick.top_local(p.is_goalie)
 	stick_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(stick_mi)
 
@@ -316,6 +321,8 @@ func _build_gear(T, M) -> void:
 ## Der Rollschuh ist fest mit dem Fußknochen verbunden. Statt den Fuß nur grob "zu zielen" (dann erbt er die Schräglage
 ## des Unterschenkels und der Schuh kippt), wird die komplette Fußausrichtung gesetzt: Sohle waagerecht, Richtung = Laufrichtung
 ## + leichte V-Stellung, Kante nur beim Abdruck/in Kurven. Grundlage: Trainerunterlagen (Schulter-Knie-Zehe auf einer Linie).
+const PANT_YAW := 0.9            # Becken-Drehung bei der Pantalla (Vorzeichen per Testbild geprüft)
+const PANT_FOOT_ROLL := 1.35     # Rollschuh kippt auf die Seite, Sohle zeigt von der Wand weg
 const GAME_FOOT_PITCH := 0.6025          # atan2(0.55, 0.8): so wurde der Rollschuh in build_human.py ausgerichtet
 var foot_level := []                     # je Fuß: Modell-Raum-Basis, bei der der Rollschuh flach steht und nach +Z zeigt
 var foot_parent := []
@@ -507,7 +514,7 @@ func update_pose(dt: float, now: float) -> void:
 	if stopping and abs(p.lat_a) > 0.5: stop_side = sign(p.lat_a)
 	if p.fb_t > 0: stop_side = p.fb_side
 	stop = clamp(stop + (dt * 6 if stopping else -dt * 3), 0.0, 1.0)
-	var roll_t = 0.0 if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
+	var roll_t = (-pant * 0.3) if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
 	roll += (roll_t - roll) * min(1.0, dt * 6)
 	# Körpertäuschung: schneller Seitenwechsel (Zieher, Haken, Richtungswechsel ohne Ball) -> erst Schulter zur einen,
 	# dann explosiv zur anderen Seite (Lehrunterlage: Finte zur Gegenseite des Verteidigers, mit Tempo-/Richtungswechsel)
@@ -593,11 +600,25 @@ func update_pose(dt: float, now: float) -> void:
 		hip_y -= 0.045 * A * abs(sin(ph)) - 0.012 * A
 		lean += 0.05 * A * abs(cos(ph))
 	else:
+		# Rollhockey-Torwart (Grundpositionen: Hocke, Knie am Boden, Pantalla – Trainer-Referenzrahmen IPDJ):
+		# Hocke = Knie zueinander, Schienen bilden ein V, Oberkörper vor, Gewicht auf den Ballen, ständig kleine Gewichtswechsel.
+		# Schuss mittig -> Knie am Boden; Schuss zur Seite -> Pantalla: beide Beine parallel zur Seite, Schienen als Wand.
 		bf = p.bf
-		hip_y = L3(0.71, 0.37, bf); lean = L3(0.38, 0.12, bf)
+		var lat = p.bf_dx * sin(yaw) + p.bf_dy * cos(yaw)
+		var pant_t = sign(lat) * bf if (bf > 0.05 and abs(lat) > 0.3) else 0.0
+		pant += (pant_t - pant) * min(1.0, dt * 14.0)
+		var pk = abs(pant); var sd = sign(pant) if pk > 0.01 else 1.0
+		var kn = bf * (1.0 - pk)
+		var idle_g = sin(now * 1.7 + p.num) * 0.012
+		hip_y = L3(L3(0.6 + idle_g, 0.42, kn), 0.27, pk); lean = L3(L3(0.62, 0.3, kn), 0.12, pk)
 		for i in 2:
 			var s = -1.0 if i == 0 else 1.0
-			feet.append([L3(0.04, -0.28, bf), L3(0.17, 0.15, bf), s * L3(0.36, 0.72, bf)])
+			var st = [0.06, 0.17, s * 0.27]
+			var kd = [-0.2, 0.15, s * 0.45]
+			var pt = [0.12, 0.13, sd * 0.95] if s == sd else [0.02, 0.38, sd * 0.88]
+			var f = []
+			for j in 3: f.append(L3(L3(st[j], kd[j], kn), pt[j], pk))
+			feet.append(f)
 	var kS = min(1.0, dt * 8)
 	if hip_s == null: hip_s = hip_y; lean_s = lean
 	hip_s += (hip_y - hip_s) * kS; lean_s += (lean - lean_s) * kS; hip_y = hip_s; lean = lean_s
@@ -618,6 +639,7 @@ func update_pose(dt: float, now: float) -> void:
 	elif cel < 0: lean += 0.25 * (-cel)
 	# Gewichtsverlagerung beim Schuss: Ausholen = tief ins hintere Bein, Abschluss = nach vorn aufs vordere
 	var shift_x = -0.13 * cw + 0.18 * swing; var shift_z = 0.12 * cw - 0.1 * swing
+	if p.is_goalie: shift_z = -pant * 0.14
 	if not p.is_goalie: hip_y += -0.04 * cw + 0.03 * sin(min(1.0, swing) * PI)
 	var idle = clamp(1.0 - sp / 1.2, 0.0, 1.0)
 	var sway = (sin(ph) * 0.09 * A + sin(now * 1.3 + p.num) * 0.025 * idle if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
@@ -626,6 +648,9 @@ func update_pose(dt: float, now: float) -> void:
 	if not p.is_goalie:
 		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
 		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, sin(ph) * 0.22 * A) * rq.Hips)
+	elif abs(pant) > 0.01:
+		# Pantalla: Becken dreht zur Seite, auf die die Beine fallen; Oberkörper bleibt zum Schützen
+		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, PANT_YAW * pant) * rq.Hips)
 	var sl = func(f): return dir_w(sin(lean * f), cos(lean * f), sin(roll) * f * 1.3)
 	aim_bone("Spine", sl.call(0.45)); aim_bone("Spine1", sl.call(0.8)); aim_bone("Spine2", sl.call(1.0)); aim_bone("Neck", sl.call(0.15))
 	var breathe = sin(now * 2.1 + p.num) * 0.02
@@ -655,14 +680,18 @@ func update_pose(dt: float, now: float) -> void:
 		var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
 		var snap = A * 0.5 if (not p.is_goalie and phase > 0.48 and phase < 0.66) else 0.0
 		# Fußrichtung (Modell-Raum, + = links): leichte V-Stellung, beim Antritt weiter offen, beim Seitbremsen quer
-		var toe_out = (0.3 + 0.4 * bf) if p.is_goalie else (0.12 + 0.5 * start_k)
+		var toe_out = (0.18 + 0.5 * bf * (1.0 - abs(pant))) if p.is_goalie else (0.12 + 0.5 * start_k)
 		var heading = -s * toe_out * TOE_SIGN + 0.42 * stop * stop_side
 		var push = 1.0 if (not p.is_goalie and phase < 0.62) else 0.0
 		var f_pitch = 0.5 * start_k + 0.6 * snap
 		var f_roll = -s * 0.16 * A * push + roll * 0.85 + (stop * stop_side * 0.25)
+		if p.is_goalie: f_roll = PANT_FOOT_ROLL * pant + s * 0.12 * (1.0 - abs(pant))
 		# Knie zeigt über die Fußspitze (Schulter-Knie-Zehe auf einer Linie)
 		var hw = Vector3(sin(heading), 0, cos(heading))      # Modell-Raum
-		var pole = (global_transform.basis * (model.transform.basis * hw)).normalized() if not p.is_goalie else dir_w(1, 0, s * (0.6 + 0.8 * bf))
+		var pole = (global_transform.basis * (model.transform.basis * hw)).normalized()
+		if p.is_goalie:
+			var pk2 = abs(pant); var kn2 = bf * (1.0 - pk2)
+			pole = (dir_w(1, 0, -s * 0.55) * (1.0 - kn2) * (1.0 - pk2) + dir_w(1, -0.35, -s * 0.35) * kn2 + dir_w(0.35, 1, 0) * pk2).normalized()
 		var knee = ik2(legs[i][0], legs[i][1], T, pole, len.leg1, len.leg2)
 		if foot_level.size() == 2: _set_foot(i, heading, f_pitch, f_roll)
 		else: aim_bone(legs[i][2], dir_w(0.8, -0.55 - snap, s * 0.3 if p.is_goalie else s * 0.12))
@@ -707,7 +736,11 @@ func update_pose(dt: float, now: float) -> void:
 				var a = L3(1.0, -1.0, u) * p.tkh * h; bx = cos(a) * 1.05; bz = sin(a) * 1.05; by = 0.02; tx = sh_x + 0.28; ty = hip_y + 0.14; tz = sin(a) * 0.25
 		bz *= h; tz *= h
 	else:
-		tx = sh_x + 0.38; ty = hip_y + 0.28; tz = 0.3; bx = 0.72; by = 0.02; bz = 0.06 + 0.12 * bf
+		# Torwart: Schläger in der rechten Hand seitlich auf Kniehöhe, Kelle flach quer vor den Schienen
+		var kn3 = bf * (1.0 - abs(pant))
+		tx = L3(0.42, 0.36, kn3); tz = L3(0.42, 0.46, kn3); bx = L3(0.5, 0.46, kn3); by = 0.02; bz = L3(-0.02, -0.06, kn3)
+		if abs(pant) > 0.01: bx = L3(bx, 0.55, abs(pant)); bz = L3(bz, 0.05 * sign(pant), abs(pant))
+		ty = by + tan(PI - stick_lie + 0.05) * Vector2(bx - tx, bz - tz).length()
 	if not p.is_goalie and ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0):
 		bz += h * sin(ph) * 0.06 * A; bx += cos(ph) * 0.04 * A
 	# Kelle flach am Boden: Schaft steht dann 40° (= 180° - Lie 140°) über dem Boden, die Hände sitzen tief
@@ -715,7 +748,7 @@ func update_pose(dt: float, now: float) -> void:
 		var nw = (1.0 - cw) * (1.0 - min(1.0, swing * 3.0))
 		if nw > 0.01:
 			var hdist = Vector2(bx - tx, bz - tz).length()
-			ty = L3(ty, by + tan(PI - Stick.LIE + 0.05) * max(hdist, 0.35), nw)
+			ty = L3(ty, by + tan(PI - stick_lie + 0.05) * max(hdist, 0.35), nw)
 	if cel > 0.05:
 		tx = L3(tx, sh_x + 0.15, cel); ty = L3(ty, sh_y + 0.75, cel); tz = L3(tz, -0.1 * h, cel); bx = L3(bx, 0.25, cel); by = L3(by, sh_y + 0.35, cel); bz = L3(bz, 0.45 * h, cel)
 	var fast = swing > 0 or p.tk >= 0 or ctrl_charge; var kk2 = min(1.0, dt * (24.0 if fast else 11.0))
@@ -730,31 +763,39 @@ func update_pose(dt: float, now: float) -> void:
 	var hd = Vector3(hx, 0, hz)
 	var hperp = hd - sdir * hd.dot(sdir)
 	hperp = hperp.normalized() if hperp.length() > 0.01 else Vector3(1, 0, 0)
-	var e1 = sdir * cos(Stick.LIE) + hperp * sin(Stick.LIE)
-	var e2 = sdir * sin(Stick.LIE) - hperp * cos(Stick.LIE)
+	var e1 = sdir * cos(stick_lie) + hperp * sin(stick_lie)
+	var e2 = sdir * sin(stick_lie) - hperp * cos(stick_lie)
 	var e3 = e1.cross(e2)
 	var bas = Basis(w2l(e1.x, e1.y, e1.z), w2l(e2.x, e2.y, e2.z), w2l(e3.x, e3.y, e3.z))
 	stick_mi.transform = Transform3D(bas, w2l(heel.x, heel.y, heel.z))
-	var tl = Stick.top_local()
+	var tl = stick_top
 	var TT = heel + e1 * tl.x + e2 * tl.y
 	var top = TT - sdir * 0.05; var low = TT - sdir * 0.27
 	var arms = [["LeftArm", "LeftForeArm", "LeftHand"], ["RightArm", "RightForeArm", "RightHand"]]
 	for i in 2:
 		var s = -1.0 if i == 0 else 1.0
-		var is_top = (i == 0) if h == 1 else (i == 1)
+		var is_top = ((i == 0) if h == 1 else (i == 1)) if not p.is_goalie else (i == 1)
 		var hp = top if is_top else low
 		if one_hand and not is_top:
 			var sw = sin(ph + PI) * 0.35 * A; hp = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
 		if cel > 0.3 and not is_top: hp = Vector3(L3(hp.x, sh_x + 0.1, cel), L3(hp.y, sh_y + 0.7, cel), L3(hp.z, s * 0.35, cel))
-		if p.is_goalie and i == 0: hp = Vector3(sh_x + 0.38, hip_y + L3(0.3, 0.45, bf), L3(-0.4, -0.6, bf))
+		if p.is_goalie and i == 0:
+			# Fanghand offen neben dem Körper, Handfläche zum Schützen; bei der Pantalla hoch (obere Ecke)
+			var kn4 = bf * (1.0 - abs(pant))
+			hp = Vector3(sh_x + L3(0.3, 0.32, kn4), hip_y + L3(0.1, 0.28, kn4), L3(-0.44, -0.52, kn4))
+			if abs(pant) > 0.01: hp = hp.lerp(Vector3(sh_x + 0.3, sh_y + 0.02, -0.4), abs(pant))
 		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
 		if not (one_hand and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
 			var g = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
 			g -= sdir * g.dot(sdir)
 			aim_bone(arms[i][2], dir_w(g.x, g.y, g.z).normalized())
+		elif p.is_goalie and i == 0:
+			aim_bone(arms[i][2], dir_w(0.45, 0.85, -0.25).normalized())     # Finger nach oben, Handfläche nach vorn
 		else:
 			aim_bone(arms[i][2], dir_w(0.6, -0.8, s * 0.1).normalized())
-		if p.is_goalie and i == 0: trapper.position = w2l(hp.x + 0.05, hp.y, hp.z - 0.05)
+		if p.is_goalie and i == 0:
+			if trapper != null: trapper.position = w2l(hp.x + 0.05, hp.y, hp.z - 0.05)
+			_curl(i, 0.28)
 		elif not (one_hand and not is_top) and not (cel > 0.3 and not is_top):
 			var gw = l2w(hp.x, hp.y, hp.z); var sw2 = dir_w(sdir.x, sdir.y, sdir.z).normalized()
 			_grip(i, gw, sw2)

@@ -9,6 +9,7 @@ func _initialize():
 		if k == "goal" and track != null: res.goal += 1; track = null)
 	s.start_match()
 	var prev_shots = 0
+	var goals_total = 0
 	for i in 60 * 60 * 12:
 		s.update(1.0 / 60.0)
 		var tot = s.shots[0] + s.shots[1]
@@ -29,6 +30,6 @@ func _initialize():
 				if abs(b.x - gl) < 0.1 and abs(b.y - 10) > s.GW / 2: res.wide += 1; track = null
 				elif abs(b.x - gl) < 0.1 and b.h > s.GH: res.over += 1; track = null
 				elif track.t > 2.5: res.other += 1; track = null
-		if s.state == "end": s.start_match()
-	print(res)
+		if s.state == "end": goals_total += s.score[0] + s.score[1]; s.start_match()
+	print(res, " Tore gesamt: ", goals_total + s.score[0] + s.score[1])
 	quit()

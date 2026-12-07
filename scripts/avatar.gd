@@ -224,9 +224,10 @@ void fragment() {
 """
 static var mh_shader: Shader
 
-static func create_mh(parent: Node3D, variant: int, colors: Dictionary) -> Dictionary:
-	var v := variant % MH_COUNT
-	var model: Node3D = load("res://models/mh/p%d.glb" % v).instantiate()
+const MH_GK_COUNT := 2
+static func create_mh(parent: Node3D, variant: int, colors: Dictionary, goalie := false) -> Dictionary:
+	var v := variant % (MH_GK_COUNT if goalie else MH_COUNT)
+	var model: Node3D = load(("res://models/mh/g%d.glb" if goalie else "res://models/mh/p%d.glb") % v).instantiate()
 	var sk: Skeleton3D = model.find_children("*", "Skeleton3D", true, false)[0]
 	for i in sk.get_bone_count():
 		var nn = std_name(sk.get_bone_name(i))
@@ -243,7 +244,7 @@ static func create_mh(parent: Node3D, variant: int, colors: Dictionary) -> Dicti
 				skin.set_meta("renamed", true)
 	parent.add_child(model)
 	var body: MeshInstance3D = parts["BODY"]
-	var key = "mh%d" % v
+	var key = ("gk%d" if goalie else "mh%d") % v
 	var src_mat: Material = body.mesh.surface_get_material(0)
 	if not cache.has(key):
 		cache[key] = {"mesh": _masked_mesh(body, sk, model), "tex": src_mat.albedo_texture if src_mat is BaseMaterial3D else null}

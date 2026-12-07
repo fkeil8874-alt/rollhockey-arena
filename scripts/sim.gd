@@ -42,7 +42,9 @@ class P:
 	var effort := 0.0
 	var brake := 0.0
 	var lat_a := 0.0
-	var bf := 0.0            # Torwart: Butterfly (kniend)
+	var bf := 0.0            # Torwart: unten (Knie am Boden bzw. Pantalla)
+	var bf_dy := 0.0         # Torwart: seitlicher Versatz des erwarteten Schusses (Pantalla zu dieser Seite, wenn > 0,3 m)
+	var bf_dx := 0.0
 	var hand := 1
 	var carry := 1.0         # +1 Vorhand, -1 Rückhand
 	var tk := -1.0
@@ -917,8 +919,12 @@ func ai_goalie(p, dt: float) -> void:
 	var dx = ball.x - p.x; var dy = ball.y - p.y; var l = max(hyp(dx, dy), 0.001)
 	p.fx = dx / l; p.fy = dy / l
 	if p.fx * dir < 0.3: p.fx = dir; p.fy = 0
-	# Butterfly: bei Schüssen aufs Tor runter auf die Knie
+	# Bei Schüssen aufs Tor runter: mittig auf die Knie, seitlich "Pantalla" (beide Beine parallel zur Seite, Schienen als Wand)
 	var shot_in = ball.owner == null and ball.vx * dir < -6 and (ball.x - g) * dir < 12
+	if shot_in and p.bf < 0.15 and abs(ball.vx) > 0.1:
+		var tt = (p.x - ball.x) / ball.vx
+		var off = ball.y + ball.vy * max(tt, 0.0) - p.y + (randf() - 0.5) * 0.8     # Torwart liest den Schuss nicht perfekt
+		p.bf_dx = 0.0; p.bf_dy = clamp(off, -1.0, 1.0)
 	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (8.0 if shot_in else 2.5))
 	if ball.owner == null and l < p.r + 0.45 and bsp < 7 and p.pickup_cd <= 0:
 		var ang = (0.0 if dir > 0 else PI) + (randf() - 0.5) * 1.6
@@ -1071,10 +1077,16 @@ func physics(dt: float, live: bool) -> void:
 				if p.tunnel_t > 0: continue
 				var top = (0.55 if p.bf > 0.5 else 1.25) if p.is_goalie else 1.55
 				if ball.h > top: continue
-				var dx = ball.x - p.x; var dy = ball.y - p.y; var d = hyp(dx, dy)
+				var cx = p.x; var cy = p.y
 				var m = p.r + BR + (0.08 * p.bf if p.is_goalie else 0.0)
+				if p.is_goalie and p.bf > 0.3 and abs(p.bf_dy) > 0.3:
+					# Pantalla: Beine liegen seitlich am Boden -> Abwehrfläche reicht bis 0,6 m zur Seite
+					var ey = p.y + sign(p.bf_dy) * 0.6 * p.bf
+					cy = clamp(ball.y, min(p.y, ey), max(p.y, ey))
+					if cy != p.y: m = BR + 0.2
+				var dx = ball.x - cx; var dy = ball.y - cy; var d = hyp(dx, dy)
 				if d < m and d > 1e-6:
-					var nx = dx / d; var ny = dy / d; ball.x = p.x + nx * m; ball.y = p.y + ny * m
+					var nx = dx / d; var ny = dy / d; ball.x = cx + nx * m; ball.y = cy + ny * m
 					var rvx = ball.vx - p.vx; var rvy = ball.vy - p.vy; var vn = rvx * nx + rvy * ny
 					if vn < 0:
 						var rest = 0.35 if p.is_goalie else 0.5

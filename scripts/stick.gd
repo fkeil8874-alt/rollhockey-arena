@@ -1,18 +1,62 @@
 extends RefCounted
-## Rollhockeyschläger als ein durchgehendes, gebogenes Stück (Regelwerk World Skate: Holz/Faser, max. 115 cm,
-## muss durch einen 5-cm-Ring passen, 450–550 g). Form: gerader Schaft, enge Biegung an der Ferse, flache Kelle.
-## Lokale Achsen: x = Richtung Kelle (Ferse -> Spitze), y = in der Schlägerebene, z = Dicke. Ursprung = Ferse am Boden.
+## Rollhockeyschläger (World Skate, Reglamento Técnico Art. 9.6): Holz/Kunststoff, 90–115 cm entlang der Außenkurve,
+## max. 500 g, muss durch einen Ring von 5 cm passen, unten flach. Anders als beim Eishockey keine abgeknickte Kelle:
+## gerader Schaft, der untere Teil biegt sich in einem weichen Bogen ("cullera"), beide Seiten flach und bespielbar.
+## Torwart darf ein eigenes Modell nehmen: hier kürzer, unten breiter.
+## Lokale Achsen: x = Richtung Spitze, y = in der Schlägerebene nach oben, z = Dicke. Ursprung = Ferse (wo der Bogen beginnt) am Boden.
 
-const LIE := deg_to_rad(140.0)      # Winkel zwischen Schaft und Kelle
-const BLADE := 0.2                   # Kellenlänge (m)
-const ARC_R := 0.1                   # Biegeradius an der Ferse
-const SHAFT := 0.8                   # gerader Schaft
-const GRIP := 0.22                   # Griffband oben
+const TIP := 0.10        # flaches Endstück am Boden (m)
+const CURVE_R := 0.32    # Radius des Bogens
+const CURVE_DEG := 50.0  # so weit dreht der Bogen bis in den Schaft
+const LEN := 1.0         # Gesamtlänge entlang der Außenkurve (Feldspieler)
+const GK_LEN := 0.92
 
 static var cache := {}
 static var shader: Shader = null
+static var LIE := 0.0     # Winkel Ferse->Griff zur Spitzenrichtung (Feldspieler); wird beim Laden berechnet
 
-## Holzmaserung entlang des Schafts, gewickeltes Tape mit Überlappungskanten, Grafik in Vereinsfarbe (COLOR.a = Typ)
+static func _static_init() -> void:
+	LIE = lie(false)
+
+static func _shaft_len(gk: bool) -> float:
+	return (GK_LEN if gk else LEN) - TIP - CURVE_R * deg_to_rad(CURVE_DEG)
+
+## Mittellinie von der Spitze zum Griff: Liste [Punkt (x, y), Tangente, Bogenlänge ab Spitze]
+static func centerline(gk: bool) -> Array:
+	var out := []
+	var n_tip := 8
+	for i in n_tip + 1:
+		var u := float(i) / n_tip
+		var x := TIP * (1.0 - u)
+		var lift := 0.008 * pow(1.0 - u, 2.5)          # Spitze minimal aufgebogen
+		out.append([Vector2(x, lift), Vector2(-1, 0), TIP * u])
+	var turn := deg_to_rad(CURVE_DEG)
+	var c := Vector2(0, CURVE_R)                        # Kreismittelpunkt über der Ferse
+	var n_arc := 18
+	for i in range(1, n_arc + 1):
+		var u := float(i) / n_arc
+		var a := turn * u
+		var p := c + CURVE_R * Vector2(-sin(a), -cos(a))
+		var t := Vector2(-cos(a), sin(a))
+		out.append([p, t, TIP + CURVE_R * a])
+	var p0: Vector2 = out[out.size() - 1][0]
+	var sd := Vector2(-cos(turn), sin(turn))
+	var sl := _shaft_len(gk)
+	var n_sh := 26
+	for i in range(1, n_sh + 1):
+		var d := sl * float(i) / n_sh
+		out.append([p0 + sd * d, sd, TIP + CURVE_R * turn + d])
+	return out
+
+static func top_local(gk := false) -> Vector3:
+	var cl := centerline(gk)
+	var t: Vector2 = cl[cl.size() - 1][0]
+	return Vector3(t.x, t.y, 0)
+
+static func lie(gk := false) -> float:
+	var t := top_local(gk)
+	return atan2(t.y, t.x)
+
 const SHADER = """
 shader_type spatial;
 render_mode cull_disabled;
@@ -40,7 +84,7 @@ void fragment() {
 		if (vc.a < 0.8) {
 			// Grafik: Vereinsfarbe mit weißen Schrägstreifen und schwarzer Kontur
 			// lackierter Abschnitt in Vereinsfarbe, je ein weißer und schwarzer Zierstreifen an den Enden
-			float a = (u - 0.47) / 0.3;   // 0..1 über den Grafikbereich
+			float a = (u - 0.56) / 0.28;   // 0..1 über den Grafikbereich
 			vec3 g2 = vc.rgb * (0.9 + 0.1 * n(vec2(u * 200.0, v * 30.0)));
 			if (abs(a - 0.06) < 0.025 || abs(a - 0.94) < 0.025) g2 = vec3(0.93);
 			if (abs(a - 0.12) < 0.012 || abs(a - 0.88) < 0.012) g2 = vec3(0.04);
@@ -54,48 +98,33 @@ void fragment() {
 }
 """
 
-static func shaft_dir() -> Vector2: return Vector2(cos(LIE), sin(LIE))
-static func top_local() -> Vector3:
-	var arc_end := Vector2(0, ARC_R) + ARC_R * Vector2(cos(-PI / 2 - (PI - LIE)), sin(-PI / 2 - (PI - LIE)))
-	var t := arc_end + shaft_dir() * SHAFT
-	return Vector3(t.x, t.y, 0)
 
-static func mesh(team_col: Color) -> Mesh:
-	var key = team_col.to_html()
+static func mesh(team_col: Color, gk := false) -> Mesh:
+	var key = team_col.to_html() + ("gk" if gk else "")
 	if cache.has(key): return cache[key]
-	# Mittellinie von der Spitze bis zum Griff: [Punkt, Tangente, halbe Breite (in Ebene), halbe Dicke, Farbe]
+	var cl := centerline(gk)
+	var tape := Color(0.07, 0.07, 0.075, 0.2); var wood := Color("#c99558")
+	var total: float = cl[cl.size() - 1][2]
+	var curve_end := TIP + CURVE_R * deg_to_rad(CURVE_DEG)
+	var bw := 0.03 if gk else 0.0215        # halbe Höhe der flachen Kelle (in der Schlägerebene)
 	var pts := []
-	var wood := Color("#c99558"); var tape := Color(0.08, 0.08, 0.08, 0.2); var tape2 := Color(0.9, 0.9, 0.9, 0.2)
-	var n_blade := 10
-	for i in n_blade + 1:
-		var u := float(i) / n_blade
-		var x := BLADE * (1.0 - u)
-		var lift := 0.012 * pow(1.0 - u, 3.0)         # Spitze leicht aufgebogen
-		var col := tape if int(u * 9.0) % 3 != 2 else tape2
-		pts.append([Vector2(x, lift), Vector2(-1, 0), lerpf(0.022, 0.026, u), 0.0085, col])
-	var arc_ang := PI - LIE
-	var n_arc := 8
-	for i in range(1, n_arc + 1):
-		var u := float(i) / n_arc
-		var phi := -PI / 2 - arc_ang * u
-		var p := Vector2(0, ARC_R) + ARC_R * Vector2(cos(phi), sin(phi))
-		var t := Vector2(sin(phi), -cos(phi))
-		pts.append([p, t, lerpf(0.026, 0.0165, u), lerpf(0.0085, 0.0125, u), wood if u > 0.4 else tape])
-	var start: Vector2 = pts[pts.size() - 1][0]
-	var sd := shaft_dir()
-	var n_sh := 32
-	for i in range(1, n_sh + 1):
-		var u := float(i) / n_sh
-		var d := SHAFT * u
+	for P in cl:
+		var s: float = P[2]
+		var k := clampf((s - curve_end + 0.06) / 0.16, 0.0, 1.0)     # 0 = flache Kelle, 1 = runder Schaft
+		k = k * k * (3.0 - 2.0 * k)
+		var hw := lerpf(bw, 0.0152, k)
+		var ht := lerpf(0.0085, 0.0122, k)
+		if s < 0.025: hw *= sqrt(max(0.0, 1.0 - pow((0.025 - s) / 0.025, 2.0))) * 0.6 + 0.4   # runde Spitze
+		var d := total - s
 		var col := wood
-		var knob := 1.0
-		if d > SHAFT - GRIP: col = tape
-		if d > SHAFT - 0.025: knob = 1.22                              # Tape-Knauf am Griffende
-		elif d > 0.2 and d < 0.5: col = Color(team_col.r, team_col.g, team_col.b, 0.6)   # Grafik in Vereinsfarbe
-		pts.append([start + sd * d, sd, 0.0165 * knob, 0.0128 * knob, col])
+		if s < curve_end + 0.02: col = tape                                # Kelle und Bogen mit Stoffband umwickelt
+		elif d < 0.2: col = tape                                           # Griffband
+		elif s > curve_end + 0.15 and s < curve_end + 0.43: col = Color(team_col.r, team_col.g, team_col.b, 0.6)
+		var knob := 1.22 if d < 0.022 else 1.0                             # Tape-Knauf am Griffende
+		pts.append([P[0], P[1], hw * knob, ht * knob, col])
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var SEG := 16
+	var SEG := 14
 	var rings := []
 	var arc := 0.0
 	var prev = null
@@ -105,29 +134,26 @@ static func mesh(team_col: Color) -> Mesh:
 		var c: Vector2 = P[0]; var t: Vector2 = P[1]
 		var nrm := Vector2(-t.y, t.x)
 		var ring := []
-		for k in SEG:
-			var a := TAU * k / SEG
+		for kk in SEG:
+			var a := TAU * kk / SEG
 			var ca := cos(a); var sa := sin(a)
-			# abgerundetes Rechteck
-			var x: float = sign(ca) * pow(abs(ca), 0.55) * P[2]
-			var z: float = sign(sa) * pow(abs(sa), 0.55) * P[3]
-			var pos := Vector3(c.x + nrm.x * x, c.y + nrm.y * x, z)
-			ring.append([pos, P[4], Vector2(arc, float(k) / SEG)])
+			var x: float = sign(ca) * pow(abs(ca), 0.45) * P[2]
+			var z: float = sign(sa) * pow(abs(sa), 0.45) * P[3]
+			ring.append([Vector3(c.x + nrm.x * x, c.y + nrm.y * x, z), P[4], Vector2(arc, float(kk) / SEG)])
 		rings.append(ring)
 	for r in rings.size() - 1:
-		for k in SEG:
-			var a = rings[r][k]; var b = rings[r][(k + 1) % SEG]; var c2 = rings[r + 1][k]; var d = rings[r + 1][(k + 1) % SEG]
+		for kk in SEG:
+			var a = rings[r][kk]; var b = rings[r][(kk + 1) % SEG]; var c2 = rings[r + 1][kk]; var d = rings[r + 1][(kk + 1) % SEG]
 			for v in [a, b, c2, b, d, c2]:
 				var uv: Vector2 = v[2]
-				if v == b or v == d: uv.y = float(k + 1) / SEG
+				if v == b or v == d: uv.y = float(kk + 1) / SEG
 				st.set_color(v[1]); st.set_uv(uv); st.add_vertex(v[0])
-	# Enden schließen
 	for e in [0, rings.size() - 1]:
 		var cen := Vector3.ZERO
 		for v in rings[e]: cen += v[0]
 		cen /= SEG
-		for k in SEG:
-			var a = rings[e][k]; var b = rings[e][(k + 1) % SEG]
+		for kk in SEG:
+			var a = rings[e][kk]; var b = rings[e][(kk + 1) % SEG]
 			var tri = [a[0], b[0], cen] if e == 0 else [b[0], a[0], cen]
 			for v in tri:
 				st.set_color(a[1]); st.set_uv(a[2]); st.add_vertex(v)

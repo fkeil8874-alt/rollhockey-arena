@@ -12,6 +12,7 @@ args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
 OUT = args[0]
 VAR = int(args[1]) if len(args) > 1 else 0
 LOWPOLY = "--high" not in args
+GOALIE = "--goalie" in args     # Torwart: gepolstertes Langarm-Trikot (Peto darunter), lange Polsterhose, dicke Torwarthandschuhe
 
 addon_utils.enable("bl_ext.user_default.mpfb", default_set=True)
 def imp(n, k):
@@ -68,6 +69,11 @@ for mod in h.modifiers:
         if vg:
             low = [v.index for v in h.data.vertices if (mw @ v.co).z < KNEE_CUT + H * 0.02]
             vg.remove(low)
+
+# Torwart: Körper komplett lassen (Trikot und Hose werden später aus der Hautoberfläche abgeleitet)
+if GOALIE:
+    for mod in list(h.modifiers):
+        if mod.type == "MASK": h.modifiers.remove(mod)
 
 # Export-Kopie: Modifier backen, Helfer-Geometrie entfernen
 root = ExportService.create_character_copy(h, name_suffix="_x")
@@ -223,7 +229,7 @@ gidx = {g.name.replace("mixamorig:", ""): g.index for g in body.vertex_groups}
 def wsum(v, pred):
     return sum(g.weight for g in v.groups if pred(body.vertex_groups[g.group].name.replace("mixamorig:", "")))
 
-def derive(name, keep_vert, offset_fn, mats, mat_fn, thickness=0.0018, planes=(), cuts=0):
+def derive(name, keep_vert, offset_fn, mats, mat_fn, thickness=0.0018, planes=(), cuts=0, smooth=0):
     """planes: [(punkt, normale)] – sauberer, gerader Schnitt; behalten wird die Seite, in die die Normale zeigt."""
     o = body.copy(); o.data = body.data.copy(); o.name = name; o.data.name = name
     bpy.context.collection.objects.link(o)
@@ -247,6 +253,10 @@ def derive(name, keep_vert, offset_fn, mats, mat_fn, thickness=0.0018, planes=()
     for v in bm.verts:
         pw = bw @ v.co; nw = (bw.to_3x3() @ v.normal).normalized()
         v.co = bw.inverted() @ (pw + nw * offset_fn(pw, nw))
+    if smooth:
+        inner = [v for v in bm.verts if not v.is_boundary]
+        for _ in range(smooth):
+            _bm.ops.smooth_vert(bm, verts=inner, factor=0.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
     bm.normal_update()
     me2 = me; bm.to_mesh(me2); bm.free()
     me2.materials.clear()
@@ -274,21 +284,24 @@ for side in ("Left", "Right"):
     t = t2 - (i1 + p1) / 2; t = t - zf * t.dot(zf) - xs * t.dot(xs)
     back = -t.normalized()
     elbow = bone_head(side + "ForeArm"); fdir = (hp - elbow).normalized()
-    CUFF = 0.075
+    CUFF = 0.15 if GOALIE else 0.075
+    # Torwart (World Skate Art. 10.4): max. 40 cm hoch, 5 cm dick; Fanghand (links) steifer und flacher gepolstert
+    GBACK = (0.03 if side == "Left" else 0.02) if GOALIE else 0.0045
     def is_hand(n, s=side): return n.startswith(s + "Hand")
     def keep(v, s=side):
         pw = bw @ v.co
         if wsum(v, lambda n: is_hand(n, s)) > 0.25: return True
         a = (pw - hp).dot(fdir)
         return -CUFF < a < 0.02 and wsum(v, lambda n: n == s + "ForeArm" or is_hand(n, s)) > 0.5
-    def off(pw, nw, hp=hp, fdir=fdir, back=back):
+    def off(pw, nw, hp=hp, fdir=fdir, back=back, CUFF=CUFF, GBACK=GBACK):
         a = (pw - hp).dot(fdir)
         if a < 0.005:                                  # Stulpe: weiter, leicht ausgestellt
+            if GOALIE: return 0.014 + 0.016 * min(1.0, -a / CUFF)
             return 0.007 + 0.006 * min(1.0, -a / CUFF)
         bk = max(0.0, nw.dot(back))
         # Handrücken/Fingerrücken gepolstert, Handfläche dünn
-        return 0.0025 + 0.0045 * bk ** 1.2
-    def mfn(c, n, hp=hp, fdir=fdir, back=back):
+        return (0.006 if GOALIE else 0.0025) + GBACK * bk ** (0.8 if GOALIE else 1.2)
+    def mfn(c, n, hp=hp, fdir=fdir, back=back, CUFF=CUFF):
         a = (c - hp).dot(fdir)
         if a < -CUFF + 0.01: return 2                  # Abschlusskante
         if a >= 0.0 and n.dot(back) < -0.35: return 1  # Handfläche
@@ -301,7 +314,7 @@ for side in ("Left", "Right"):
 knee_cap = gmat("KNEE_CAP", (0.05, 0.052, 0.058), 0.55, "nylon_n", 0.35)
 knee_fab = gmat("KNEE_FABRIC", (0.025, 0.026, 0.03), 0.9, "knit_n", 0.8)
 knee_team = gmat("TEAM_KNEE", (1, 1, 1), 0.5, "nylon_n", 0.35)
-for side in ("Left", "Right"):
+for side in (() if GOALIE else ("Left", "Right")):
     kh = bone_head(side + "Leg"); hh = bone_head(side + "UpLeg"); fh = bone_head(side + "Foot")
     up = ((hh - kh).normalized() + (kh - fh).normalized()).normalized()
     LO, HI = -0.125, 0.10
@@ -362,8 +375,75 @@ for side in ("Left", "Right"):
     am = sko.modifiers.new("Armature", "ARMATURE"); am.object = root
     result["skate_" + side[0].lower()] = sko
 
-for k in ("GLOVE_L", "GLOVE_R", "KNEE_L", "KNEE_R"):
+for k in ("GLOVE_L", "GLOVE_R") + (() if GOALIE else ("KNEE_L", "KNEE_R")):
     o = bpy.data.objects[k]; result[k.lower()] = o
+
+# --- Torwart: Trikot über dem Brustpanzer (Peto, World Skate Art. 10: deckt Schultern und Arme, max. 1,5 cm),
+#     lange gepolsterte Hose. Beides aus der Körperoberfläche abgeleitet -> bewegt sich mit wie Kleidung.
+if GOALIE:
+    UP = Vector((0, 0, 1))
+    hips = bone_head("Hips"); neck = bone_head("Neck")
+    TORSO = ("Spine", "Spine1", "Spine2", "LeftShoulder", "RightShoulder")
+    ARMS = ("LeftArm", "RightArm", "LeftForeArm", "RightForeArm")
+    LEGS = ("LeftUpLeg", "RightUpLeg", "LeftLeg", "RightLeg")
+    wr = {}
+    for sd in ("Left", "Right"):
+        hp_ = bone_head(sd + "Hand"); el = bone_head(sd + "ForeArm")
+        wr[sd] = (hp_, (hp_ - el).normalized(), el, bone_head(sd + "Arm"))
+    def jkeep(v):
+        pw = bw @ v.co
+        if wsum(v, lambda n: n.startswith("Head") or n == "Neck") > 0.45: return False
+        if wsum(v, lambda n: n in LEGS) > 0.45: return False
+        for sd in ("Left", "Right"):
+            hp_, fd, el, sh = wr[sd]
+            if wsum(v, lambda n, sd=sd: n.startswith(sd + "Hand")) > 0.2: return False
+            if wsum(v, lambda n, sd=sd: n == sd + "ForeArm") > 0.3 and (pw - hp_).dot(fd) > -0.09: return False
+        if wsum(v, lambda n: n == "Hips") > 0.5 and pw.z < hips.z - 0.05: return False
+        return wsum(v, lambda n: n in TORSO or n in ARMS or n == "Hips" or n == "Neck") > 0.5
+    def joff(pw, nw):
+        o = 0.013
+        tz = (pw.z - hips.z) / max(0.01, neck.z - hips.z)
+        side_x = abs(pw.x - hips.x)
+        torso = max(0.0, min(1.0, (0.2 - side_x) / 0.06 + 1.0)) * max(0.0, min(1.0, tz * 4.0 + 0.6))
+        o += 0.026 * torso                                                  # Brust-/Rückenpanzer
+        for sd in ("Left", "Right"):
+            hp_, fd, el, sh = wr[sd]
+            o += 0.022 * math.exp(-((pw - sh).length / 0.1) ** 2)           # Schulterkappen
+            o += 0.012 * math.exp(-((pw - el).length / 0.06) ** 2)          # Ellbogenschutz
+        return o
+    jmat = gmat("JERSEY", (1, 1, 1), 0.8)
+    old_j = result["jersey"]; old_s = result["shorts"]
+    for ob in (old_j, old_s):
+        md = ob.data; bpy.data.objects.remove(ob, do_unlink=True); bpy.data.meshes.remove(md)
+    jo = derive("JERSEY", jkeep, joff, [jmat], lambda c, n: 0, 0.002, planes=[(neck + UP * 0.012, -UP)], cuts=1, smooth=6)
+    kh_z = (bone_head("LeftLeg").z + bone_head("RightLeg").z) / 2
+    def pkeep(v):
+        pw = bw @ v.co
+        if wsum(v, lambda n: n in TORSO) > 0.5 and pw.z > hips.z: return False
+        if kh_z < pw.z < hips.z + 0.1 and abs(pw.x - hips.x) < 0.14: return True
+        return wsum(v, lambda n: n in LEGS or n == "Hips") > 0.5 and pw.z > kh_z - 0.12
+    def poff(pw, nw):
+        f = max(0.0, nw.dot(FWD)); sdw = abs(nw.x)
+        t = max(0.0, min(1.0, (pw.z - kh_z) / 0.12))
+        return 0.012 + (0.012 * f + 0.008 * sdw) * t                           # Oberschenkel-/Hüftpolster
+    pmat = gmat("SHORTS", (1, 1, 1), 0.7, "nylon_n", 0.45)
+    po = derive("SHORTS", pkeep, poff, [pmat], lambda c, n: 0, 0.002, planes=[(hips + UP * 0.1, -UP), (Vector((0, 0, kh_z - 0.08)), UP)], cuts=1, smooth=4)
+    for o in (jo, po):
+        o.data.name = o.name
+    result["jersey"] = jo; result["shorts"] = po
+    # Haut, die ganz unter Trikot/Hose liegt, entfernen (spart Dreiecke, nichts kann durchstechen)
+    bmb = _bm.new(); bmb.from_mesh(body.data); bmb.verts.ensure_lookup_table()
+    dv = body.data.vertices
+    def hidden(i):
+        v = dv[i]; pw = bw @ v.co
+        if wsum(v, lambda n: n in ("Spine", "Spine1", "Spine2")) > 0.85 and pw.z < neck.z - 0.08: return True
+        if wsum(v, lambda n: n in ("LeftUpLeg", "RightUpLeg")) > 0.85 and pw.z > kh_z + 0.08: return True
+        if wsum(v, lambda n: n in ("LeftArm", "RightArm")) > 0.85: return True
+        return False
+    hid = [hidden(i) for i in range(len(dv))]
+    dead = [f for f in bmb.faces if all(hid[v.index] for v in f.verts)]
+    _bm.ops.delete(bmb, geom=dead, context="FACES")
+    bmb.to_mesh(body.data); bmb.free()
 
 def tris(o): return sum(len(p.vertices) - 2 for p in o.data.polygons)
 if LOWPOLY:
@@ -372,8 +452,10 @@ if LOWPOLY:
     if tris(result["hair"]) > 1500: decimate(result["hair"], 1500 / tris(result["hair"]))
     for k in ("glove_l", "glove_r"):
         if tris(result[k]) > 1800: decimate(result[k], 1800 / tris(result[k]))
+    for k in ("jersey", "shorts"):
+        if GOALIE and tris(result[k]) > 4500: decimate(result[k], 4500 / tris(result[k]))
     for k in ("knee_l", "knee_r"):
-        if tris(result[k]) > 2400: decimate(result[k], 2400 / tris(result[k]))
+        if k in result and tris(result[k]) > 2400: decimate(result[k], 2400 / tris(result[k]))
 for k, o in result.items(): print("TRIS", k, tris(o))
 print("HOEHE", H)
 
