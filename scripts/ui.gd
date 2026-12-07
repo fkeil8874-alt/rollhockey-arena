@@ -23,12 +23,6 @@ var lt: PanelContainer
 var lt_title: Label; var lt_sub: Label; var lt_bar: ColorRect
 var lt_t := 0.0
 var popups = []          # {pos, text, col, t, label}
-var home_opt: OptionButton
-var away_opt: OptionButton
-var diff_opt: OptionButton
-var mins_opt: OptionButton
-var def_opt: OptionButton
-var att_opt: OptionButton
 var end_title: Label
 var end_score: Label
 
@@ -90,36 +84,139 @@ func _center(c: Control) -> CenterContainer:
 	add_child(root)
 	return cc
 
+# ---------- Hauptmenü im Stil eines Handyspiels ----------
+var home_i := 0
+var away_i := 1
+var diff_i := 1
+var mins_i := 1
+var def_i := 0
+var att_i := 0
+const DIFFS = ["Leicht", "Mittel", "Schwer"]
+const MINS = ["2 × 1 Min.", "2 × 2 Min.", "2 × 3 Min.", "2 × 5 Min.", "2 × 25 Min."]
+const DEFS = ["Zone", "Manndeckung", "Pressing"]
+const ATTS = ["Raute", "Quadrat"]
+var cards := []          # [panel, id_lbl, name_lbl, league_lbl, style]
+var chips := {}
+
+func _sbox(c: Color, r := 16, border := Color(0, 0, 0, 0), bw := 0) -> StyleBoxFlat:
+	var b := StyleBoxFlat.new(); b.bg_color = c; b.set_corner_radius_all(r)
+	if bw > 0: b.border_color = border; b.set_border_width_all(bw)
+	b.set_content_margin_all(14)
+	return b
+
+func _flat_button(t: String, bg: Color, fg: Color, size: int, cb: Callable, r := 16) -> Button:
+	var b := Button.new(); b.text = t
+	b.add_theme_font_size_override("font_size", size)
+	b.add_theme_color_override("font_color", fg); b.add_theme_color_override("font_hover_color", fg)
+	b.add_theme_color_override("font_pressed_color", fg); b.add_theme_color_override("font_focus_color", fg)
+	b.add_theme_stylebox_override("normal", _sbox(bg, r))
+	b.add_theme_stylebox_override("hover", _sbox(bg.lightened(0.08), r))
+	b.add_theme_stylebox_override("pressed", _sbox(bg.darkened(0.15), r))
+	b.add_theme_stylebox_override("focus", _sbox(bg, r, Color.WHITE, 2))
+	b.pressed.connect(cb)
+	return b
+
+func _team_card(side: int) -> Control:
+	var v := VBoxContainer.new(); v.add_theme_constant_override("separation", 8)
+	var tag := _label("DEIN TEAM" if side == 0 else "GEGNER", 18, Color("#cbd5e1")); v.add_child(tag)
+	var pc := PanelContainer.new(); pc.custom_minimum_size = Vector2(290, 190)
+	var st := _sbox(Color("#d62828"), 22, Color.WHITE, 0); st.border_width_bottom = 10
+	pc.add_theme_stylebox_override("panel", st)
+	var inner := VBoxContainer.new(); inner.alignment = BoxContainer.ALIGNMENT_CENTER; pc.add_child(inner)
+	var idl := _label("WAL", 76); inner.add_child(idl)
+	var nml := _label("RESG Walsum", 22); nml.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; inner.add_child(nml)
+	var lgl := _label("1. BUNDESLIGA", 15, Color(1, 1, 1, 0.8)); inner.add_child(lgl)
+	v.add_child(pc)
+	var arrows := HBoxContainer.new(); arrows.alignment = BoxContainer.ALIGNMENT_CENTER; arrows.add_theme_constant_override("separation", 14)
+	arrows.add_child(_flat_button("  ‹  ", Color(1, 1, 1, 0.14), Color.WHITE, 34, func(): _cycle_team(side, -1), 14))
+	arrows.add_child(_flat_button("  ›  ", Color(1, 1, 1, 0.14), Color.WHITE, 34, func(): _cycle_team(side, 1), 14))
+	v.add_child(arrows)
+	cards.append([pc, idl, nml, lgl, st])
+	return v
+
+func _cycle_team(side: int, d: int) -> void:
+	var n := TeamsDB.TEAMS.size()
+	if side == 0:
+		home_i = (home_i + d + n) % n
+		if home_i == away_i: home_i = (home_i + d + n) % n
+	else:
+		away_i = (away_i + d + n) % n
+		if away_i == home_i: away_i = (away_i + d + n) % n
+	_refresh_menu()
+
+func _chip(key: String, title: String) -> Button:
+	var b := _flat_button("", Color(0.06, 0.09, 0.16, 0.92), Color.WHITE, 19, func(): _cycle_chip(key), 14)
+	b.custom_minimum_size = Vector2(170, 70)
+	chips[key] = [b, title]
+	return b
+
+func _cycle_chip(key: String) -> void:
+	match key:
+		"diff": diff_i = (diff_i + 1) % DIFFS.size()
+		"mins": mins_i = (mins_i + 1) % MINS.size()
+		"def": def_i = (def_i + 1) % DEFS.size()
+		"att": att_i = (att_i + 1) % ATTS.size()
+	_refresh_menu()
+
+func _refresh_menu() -> void:
+	for side in 2:
+		var T = TeamsDB.TEAMS[home_i if side == 0 else away_i]
+		var c = cards[side]
+		c[4].bg_color = Color(T.c1); c[4].border_color = Color(T.c2)
+		var fg := Color(T.c2) if Color(T.c2).get_luminance() > 0.5 or Color(T.c1).get_luminance() < 0.5 else Color("#111111")
+		c[1].text = T.id; c[1].add_theme_color_override("font_color", fg)
+		c[2].text = T.name
+		c[3].text = "1. BUNDESLIGA" if T.league == "DE" else "LIGA PLACARD"
+	var vals = {"diff": DIFFS[diff_i], "mins": MINS[mins_i], "def": DEFS[def_i], "att": ATTS[att_i]}
+	for k in chips: chips[k][0].text = chips[k][1] + "\n" + vals[k]
+
 func _build_menu() -> void:
-	var pc = _panel(560)
-	var v = VBoxContainer.new(); v.add_theme_constant_override("separation", 10)
-	pc.add_child(v)
-	v.add_child(_label("ROLLHOCKEY ARENA", 52, Color("#4cc9f0")))
-	v.add_child(_label("1. Bundesliga & Liga Placard · Kader 2026/27", 18, Color("#9fb3d9")))
-	var names = []
-	for T in TeamsDB.TEAMS: names.append(T.name)
-	home_opt = _opt(names, 0); away_opt = _opt(names, 1)
-	diff_opt = _opt(["Leicht", "Mittel", "Schwer"], 1)
-	mins_opt = _opt(["2 × 1 Min.", "2 × 2 Min.", "2 × 3 Min.", "2 × 5 Min.", "2 × 25 Min. (wie echt)"], 1)
-	def_opt = _opt(["Zone", "Manndeckung", "Pressing"], 0)
-	att_opt = _opt(["Raute", "Quadrat"], 0)
-	v.add_child(_row("Dein Team", home_opt))
-	v.add_child(_row("Gegner", away_opt))
-	v.add_child(_row("Schwierigkeit", diff_opt))
-	v.add_child(_row("Spielzeit", mins_opt))
-	v.add_child(_row("Abwehr", def_opt))
-	v.add_child(_row("Angriff", att_opt))
-	v.add_child(_button("Anpfiff", _start))
-	v.add_child(_label("Handy: links Joystick, rechts Knöpfe · Mac: WASD, J Schuss, K Schlenzen, L Pass, U Trick, Shift Sprint", 15, Color("#7d8fb3")))
-	menu = _center(pc).get_parent()
+	var root := Control.new(); root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Abdunklung links (Halle bleibt rechts sichtbar)
+	var g := Gradient.new(); g.set_color(0, Color(0.02, 0.03, 0.07, 0.94)); g.set_color(1, Color(0.02, 0.03, 0.07, 0.35))
+	var gt := GradientTexture2D.new(); gt.gradient = g; gt.fill_from = Vector2(0, 0); gt.fill_to = Vector2(1, 0)
+	var shade := TextureRect.new(); shade.texture = gt; shade.set_anchors_preset(Control.PRESET_FULL_RECT); shade.stretch_mode = TextureRect.STRETCH_SCALE
+	root.add_child(shade)
+	var m := MarginContainer.new(); m.set_anchors_preset(Control.PRESET_FULL_RECT)
+	for k in ["left", "right"]: m.add_theme_constant_override("margin_" + k, 48)
+	for k in ["top", "bottom"]: m.add_theme_constant_override("margin_" + k, 28)
+	root.add_child(m)
+	var col := VBoxContainer.new(); col.add_theme_constant_override("separation", 14); m.add_child(col)
+	# Logo
+	var logo := HBoxContainer.new(); logo.add_theme_constant_override("separation", 14)
+	var l1 := _label("ROLLHOCKEY", 58); l1.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT; logo.add_child(l1)
+	var l2 := _label("ARENA", 58, Color("#e63946")); logo.add_child(l2)
+	col.add_child(logo)
+	var sub := _label("1. Bundesliga & Liga Placard · Kader 2026/27", 18, Color("#9fb3d9")); sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	col.add_child(sub)
+	var sp := Control.new(); sp.size_flags_vertical = Control.SIZE_EXPAND_FILL; col.add_child(sp)
+	# Duell: Heim gegen Gast
+	var duel := HBoxContainer.new(); duel.add_theme_constant_override("separation", 26); duel.alignment = BoxContainer.ALIGNMENT_BEGIN
+	duel.add_child(_team_card(0))
+	var vs := _label("VS", 54, Color("#ffd60a")); vs.size_flags_vertical = Control.SIZE_SHRINK_CENTER; duel.add_child(vs)
+	duel.add_child(_team_card(1))
+	col.add_child(duel)
+	var sp2 := Control.new(); sp2.size_flags_vertical = Control.SIZE_EXPAND_FILL; col.add_child(sp2)
+	# Einstellungen als Chips + großer Spielen-Knopf
+	var bottom := HBoxContainer.new(); bottom.add_theme_constant_override("separation", 12)
+	bottom.add_child(_chip("diff", "SCHWIERIGKEIT")); bottom.add_child(_chip("mins", "SPIELZEIT"))
+	bottom.add_child(_chip("def", "ABWEHR")); bottom.add_child(_chip("att", "ANGRIFF"))
+	var sp3 := Control.new(); sp3.size_flags_horizontal = Control.SIZE_EXPAND_FILL; bottom.add_child(sp3)
+	var play := _flat_button("SPIELEN  ▶", Color("#ffd60a"), Color("#111111"), 40, _start, 20)
+	play.custom_minimum_size = Vector2(300, 86)
+	bottom.add_child(play)
+	col.add_child(bottom)
+	add_child(root)
+	menu = root
+	_refresh_menu()
 
 func _start() -> void:
-	sim.settings.home = home_opt.selected
-	sim.settings.away = away_opt.selected if away_opt.selected != home_opt.selected else (home_opt.selected + 1) % TeamsDB.TEAMS.size()
-	sim.settings.diff = diff_opt.selected
-	sim.settings.mins = [2, 4, 6, 10, 50][mins_opt.selected]
-	sim.settings.tdef = ["zone", "man", "press"][def_opt.selected]
-	sim.settings.tatt = ["rombo", "square"][att_opt.selected]
+	sim.settings.home = home_i
+	sim.settings.away = away_i
+	sim.settings.diff = diff_i
+	sim.settings.mins = [2, 4, 6, 10, 50][mins_i]
+	sim.settings.tdef = ["zone", "man", "press"][def_i]
+	sim.settings.tatt = ["rombo", "square"][att_i]
 	paused = false
 	game.start_game()
 

@@ -317,6 +317,13 @@ func _render(dt: float) -> void:
 	var look_at = Vector3(lerpf(cam.position.x, fx, 0.25), 0, fz * 0.72 + sim.H / 2 * 0.28 - 0.6)
 	shake = max(0.0, shake - dt)
 	if shake > 0: cam.position += Vector3(randf() - 0.5, randf() - 0.5, 0) * shake * 0.25
+	if sim.state == "menu":
+		# Menü-Hintergrund: langsame Kamerafahrt durch die Halle (rechts im Bild sichtbar)
+		var a = now * 0.06
+		cam.fov = 40.0
+		cam.position = Vector3(sim.W / 2 + cos(a) * 17.0, 5.5 + sin(a * 0.7) * 1.2, sim.H / 2 + sin(a) * 12.0)
+		look_at = Vector3(sim.W / 2 + cos(a + 0.9) * 4.0, 0.6, sim.H / 2 + sin(a + 0.9) * 3.0)
+	cam.cull_mask = 0xFFFFF if sim.state == "menu" else (0xFFFFF & ~2)
 	cam.look_at(look_at)
 
 func _nearest_ref(x: float, y: float):
