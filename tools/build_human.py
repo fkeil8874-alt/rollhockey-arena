@@ -452,6 +452,8 @@ if LOWPOLY:
     if tris(result["hair"]) > 1500: decimate(result["hair"], 1500 / tris(result["hair"]))
     for k in ("glove_l", "glove_r"):
         if tris(result[k]) > 1800: decimate(result[k], 1800 / tris(result[k]))
+    for k in ("skate_l", "skate_r"):
+        if tris(result[k]) > 7500: decimate(result[k], 7500 / tris(result[k]))
     for k in ("jersey", "shorts"):
         if GOALIE and tris(result[k]) > 4500: decimate(result[k], 4500 / tris(result[k]))
     for k in ("knee_l", "knee_r"):

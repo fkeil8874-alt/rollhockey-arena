@@ -77,23 +77,25 @@ def export(ob_list, path):
 def build_skate():
     reset()
     M = {
-        "leather": mat("BOOT_LEATHER", srgb("#16171a"), 0.42, 0.0, 0.25),
-        "collar": mat("BOOT_COLLAR", srgb("#2a2c31"), 0.8),
+        "leather": mat("BOOT_LEATHER", srgb("#141518"), 0.4, 0.0, 0.3),
+        "collar": mat("BOOT_COLLAR", srgb("#1d1e22"), 0.55, 0.0, 0.2),
+        "panel": mat("BOOT_PANEL", srgb("#2c2e33"), 0.5, 0.0, 0.2),
         "team": mat("TEAM", srgb("#ffffff"), 0.45),
         "sole": mat("SOLE", srgb("#0c0c0d"), 0.85),
-        "lace": mat("LACE", srgb("#d9d9d6"), 0.9),
+        "lace": mat("LACE", srgb("#1f2023"), 0.9),
+        "seam": mat("SEAM", srgb("#3a3c42"), 0.8),
         "eyelet": mat("EYELET", srgb("#b9bec6"), 0.3, 1.0),
         "plate": mat("PLATE_ALU", srgb("#b8bec7"), 0.28, 1.0),
         "truck": mat("TRUCK", srgb("#2e3136"), 0.35, 0.8),
-        "cushion": mat("CUSHION", srgb("#d6262e"), 0.6),
-        "wheel": mat("WHEEL", srgb("#f1d46a"), 0.45),
-        "hub": mat("HUB_ALU", srgb("#c9ced6"), 0.25, 1.0),
-        "stop": mat("TOESTOP", srgb("#8f1d1d"), 0.75),
+        "cushion": mat("CUSHION", srgb("#2a9fd6"), 0.5),
+        "wheel": mat("WHEEL", srgb("#17181b"), 0.5),
+        "hub": mat("HUB", srgb("#ebe7dc"), 0.45),
+        "stop": mat("TOESTOP", srgb("#eeebe3"), 0.7),
     }
     # Leisten: (y, halbe Breite, Oberkante) – Ferse hinten (+Y) bis Spitze (-Y)
     # Knöchel liegt bei y = 0 (Gruppenursprung), 17 cm über dem Boden. Ferse 7 cm dahinter, Spitze 20 cm davor.
-    st = [(0.074, 0.020, 0.232), (0.067, 0.036, 0.254), (0.050, 0.042, 0.260), (0.020, 0.044, 0.258),
-          (-0.010, 0.045, 0.248), (-0.040, 0.046, 0.228), (-0.070, 0.048, 0.196), (-0.100, 0.050, 0.166),
+    st = [(0.074, 0.020, 0.262), (0.067, 0.036, 0.286), (0.050, 0.042, 0.292), (0.020, 0.044, 0.288),
+          (-0.010, 0.045, 0.272), (-0.040, 0.046, 0.238), (-0.070, 0.048, 0.196), (-0.100, 0.050, 0.166),
           (-0.130, 0.050, 0.146), (-0.160, 0.046, 0.130), (-0.185, 0.036, 0.119), (-0.200, 0.020, 0.112)]
     z0 = 0.088
     RING = 28
@@ -123,7 +125,7 @@ def build_skate():
     apply_all(boot)
     # Schaftöffnung oben aufschneiden (das Bein steckt im Schuh), Rand als gepolsterter Kragen
     bm = bmesh.new(); bm.from_mesh(boot.data)
-    kill = [f for f in bm.faces if f.calc_center_median().z > 0.2 and f.calc_center_median().y > -0.062 and f.normal.z > 0.3]
+    kill = [f for f in bm.faces if f.calc_center_median().z > 0.262 and f.calc_center_median().y > -0.03 and f.normal.z > 0.3]
     bmesh.ops.delete(bm, geom=kill, context="FACES")
     bnd = [e for e in bm.edges if e.is_boundary]
     # Randschleife ordnen
@@ -176,33 +178,41 @@ def build_skate():
         add_mod(ob, "SOLIDIFY", thickness=0.0006)
         apply_all(ob); smooth(ob, 1.0)
         return ob
-    # Vereinsstreifen (Schwung) an beiden Seiten
+    # Seitenteile wie beim Vorbild (Azemad Umbra/Eclipse): drei schräge Bänder von der Schnürung nach hinten unten,
+    # tonal abgesetzt; oben am Schaft ein Feld in Vereinsfarbe (beim Original der Schriftzug)
     for s in (-1, 1):
-        pts = []; wd = []
-        N = 26
-        for i in range(N):
-            u = i / (N - 1)
-            y = 0.045 - 0.21 * u
-            z = 0.2 - 0.075 * u + 0.012 * math.sin(u * math.pi)
-            p, n = hit((s * 0.2, y, z), (-s, 0, 0))
-            if p is None: continue
-            pts.append((p, n)); wd.append(0.0035 + 0.007 * math.sin(min(1.0, u * 1.3) * math.pi * 0.5) * (1 - u) + 0.0015)
-        if len(pts) > 3: parts.append(ribbon("stripe", pts, wd, M["team"]))
+        for k in range(3):
+            pts = []; wd = []
+            N = 18
+            y_top = -0.05 - 0.028 * k; z_top = 0.215 - 0.02 * k
+            y_bot = 0.035 - 0.03 * k; z_bot = 0.104
+            for i in range(N):
+                u = i / (N - 1)
+                p, n = hit((s * 0.2, y_top + (y_bot - y_top) * u, z_top + (z_bot - z_top) * u), (-s, 0, 0))
+                if p is None: continue
+                pts.append((p, n)); wd.append(0.0055)
+            if len(pts) > 3: parts.append(ribbon("band", pts, wd, M["panel"]))
+        pts = []
+        for i in range(14):
+            u = i / 13
+            p, n = hit((s * 0.2, 0.05 - 0.07 * u, 0.262 - 0.03 * u), (-s, 0, 0))
+            if p is not None: pts.append((p, n))
+        if len(pts) > 3: parts.append(ribbon("logo", pts, [0.008] * len(pts), M["team"]))
         # dünne Ziernaht über der Sohle
         pts = []
         for i in range(40):
             y = 0.07 - 0.27 * i / 39
             p, n = hit((s * 0.2, y, 0.099), (-s, 0, 0))
             if p is not None: pts.append((p, n))
-        if len(pts) > 3: parts.append(ribbon("seam", pts, [0.0012] * len(pts), M["lace"], 0.0005))
+        if len(pts) > 3: parts.append(ribbon("seam", pts, [0.0012] * len(pts), M["seam"], 0.0005))
     # Schnürung: Ösen und Kreuzbänder auf der Oberfläche
     lace_parts = []
-    ys = [-0.068 - i * 0.02 for i in range(5)]
+    ys = [-0.03 - i * 0.019 for i in range(7)]
     eyes = []
     for y in ys:
         row = []
         for s in (-1, 1):
-            p, n = hit((s * 0.018, y, 0.4), (0, 0, -1))
+            p, n = hit((s * 0.019, y - 0.2, 0.33 + 0.4), (0, 0.45, -1))
             row.append((p, n))
             if p is not None:
                 e = cylinder("eye", 0.0032, 0.0025, 10, p + n * 0.0008, (0, 0, 0), M["eyelet"])
@@ -214,7 +224,7 @@ def build_skate():
         for k in range(7):
             u = k / 6
             q = a.lerp(b, u)
-            p, n = hit((q.x, q.y, 0.4), (0, 0, -1))
+            p, n = hit((q.x, q.y - 0.2, q.z + 0.45), (0, 0.45, -1))
             if p is not None: pts.append(p + n * 0.0022)
         if len(pts) < 2: return None
         cd = bpy.data.curves.new("lace", "CURVE"); cd.dimensions = "3D"; cd.bevel_depth = 0.0016; cd.bevel_resolution = 2
@@ -241,16 +251,16 @@ def build_skate():
     bm = bmesh.new(); rows = []
     for i in range(7):
         u = i / 6
-        y = -0.056 - 0.03 * u * u - 0.01 * u; z = 0.196 + 0.062 * u
+        y = -0.04 - 0.022 * u * u + 0.012 * u; z = 0.21 + 0.115 * u          # hohe Lasche, steht deutlich über den Schaft
         row = []
         for j in range(7):
             v = -1 + 2 * j / 6
-            row.append(bm.verts.new((v * 0.036 * (1 - 0.15 * u), y + 0.012 * v * v, z)))
+            row.append(bm.verts.new((v * 0.04 * (1 - 0.1 * u), y + 0.012 * v * v, z)))
         rows.append(row)
     for i in range(6):
         for j in range(6):
             bm.faces.new((rows[i][j], rows[i][j + 1], rows[i + 1][j + 1], rows[i + 1][j]))
-    tg = obj_from_bm(bm, "tongue", M["collar"])
+    tg = obj_from_bm(bm, "tongue", M["leather"])
     add_mod(tg, "SOLIDIFY", thickness=0.012, offset=0); add_mod(tg, "BEVEL", width=0.003, segments=3)
     apply_all(tg); smooth(tg, 1.2); parts.append(tg)
     # Sohle: Umriss der Leisten etwas größer, 1,2 cm dick
@@ -259,7 +269,7 @@ def build_skate():
     for (y, w, top) in st:
         outline.append((w + 0.004, y))
     pts = [(x, y) for x, y in outline] + [(-x, y) for x, y in reversed(outline)]
-    vb = [bm.verts.new((x, y, 0.076)) for x, y in pts]
+    vb = [bm.verts.new((x, y, 0.076 - (0.01 if y > 0.0 else 0.0))) for x, y in pts]       # Absatz hinten
     vt = [bm.verts.new((x, y, z0 + 0.004)) for x, y in pts]
     n = len(pts)
     for i in range(n):
@@ -314,7 +324,7 @@ def build_skate():
             bear = cylinder("bear", 0.006, WW * 0.96, 10, (x, ty, WR), (0, math.pi / 2, 0), M["truck"])
             parts += [wh, hub, bear]
     # Stopper vorne
-    stp = cylinder("stop", 0.014, 0.036, 16, (0, -0.19, 0.04), (-0.45, 0, 0), M["stop"], 0.004)
+    stp = cylinder("stop", 0.02, 0.048, 20, (0, -0.2, 0.038), (-0.5, 0, 0), M["stop"], 0.005)      # großer weißer Stopper
     parts.append(stp)
     for o in parts:
         bpy.context.view_layer.objects.active = o

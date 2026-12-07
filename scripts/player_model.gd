@@ -88,7 +88,7 @@ func _ready() -> void:
 	var kk = float((p.num * 13 + p.team * 7) % 7) / 6.0
 	var skin = Vector3(1.0, 0.97, 0.95).lerp(Vector3(0.9, 0.84, 0.8), kk * 0.6)
 	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.lightened(0.1) if p.is_goalie else c1.darkened(0.4), "skin": skin,
-		"wheel": Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)}
+		"wheel": Color("#1b1c1f")}      # schwarze Rollen mit hellen Felgen wie beim Vorbild (Azemad Umbra/Eclipse)
 	var variant = (p.num * 7 + p.team * 5 + p.name.length())
 	var av = Avatar.create_mh(self, variant, colors, p.is_goalie) if USE_MH else Avatar.create(self, variant % 2, colors)
 	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
