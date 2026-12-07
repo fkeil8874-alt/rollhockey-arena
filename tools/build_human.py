@@ -191,11 +191,153 @@ for c in ("jersey", "shorts"):
         bpy.ops.object.shape_key_remove(all=True, apply_mix=True)
     push_apart(o, result["body"])
 
+# ---------------------------------------------------------------------------------------------
+# Handschuhe und Knieschoner als Teil der Figur: aus der Körperoberfläche abgeleitet und mit den
+# gleichen Knochengewichten gebunden -> verformen sich exakt mit Fingern und Knie (wie Kleidung).
+import bmesh as _bm
+TEXD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models", "gear_tex")
+def _tex(name):
+    img = bpy.data.images.get(name + ".png") or bpy.data.images.load(os.path.join(TEXD, name + ".png"))
+    img.colorspace_settings.name = "Non-Color"
+    return img
+def gmat(name, col, rough, nrm=None, nstr=0.8):
+    m = bpy.data.materials.new(name); m.use_nodes = True
+    b = m.node_tree.nodes.get("Principled BSDF")
+    b.inputs["Base Color"].default_value = (*col, 1.0); b.inputs["Roughness"].default_value = rough
+    if nrm and os.path.exists(os.path.join(TEXD, nrm + ".png")):
+        ti = m.node_tree.nodes.new("ShaderNodeTexImage"); ti.image = _tex(nrm)
+        uvn = m.node_tree.nodes.new("ShaderNodeUVMap")
+        mp = m.node_tree.nodes.new("ShaderNodeMapping"); mp.inputs["Scale"].default_value = (6, 6, 6)
+        m.node_tree.links.new(uvn.outputs["UV"], mp.inputs["Vector"]); m.node_tree.links.new(mp.outputs["Vector"], ti.inputs["Vector"])
+        nm = m.node_tree.nodes.new("ShaderNodeNormalMap"); nm.inputs["Strength"].default_value = nstr
+        m.node_tree.links.new(ti.outputs["Color"], nm.inputs["Color"]); m.node_tree.links.new(nm.outputs["Normal"], b.inputs["Normal"])
+    return m
+
+body = result["body"]
+bw = body.matrix_world
+arm = root
+def bone_head(n):
+    b = arm.data.bones.get("mixamorig:" + n) or arm.data.bones.get(n)
+    return arm.matrix_world @ b.head_local
+gidx = {g.name.replace("mixamorig:", ""): g.index for g in body.vertex_groups}
+def wsum(v, pred):
+    return sum(g.weight for g in v.groups if pred(body.vertex_groups[g.group].name.replace("mixamorig:", "")))
+
+def derive(name, keep_vert, offset_fn, mats, mat_fn, thickness=0.0018, planes=(), cuts=0):
+    """planes: [(punkt, normale)] – sauberer, gerader Schnitt; behalten wird die Seite, in die die Normale zeigt."""
+    o = body.copy(); o.data = body.data.copy(); o.name = name; o.data.name = name
+    bpy.context.collection.objects.link(o)
+    me = o.data
+    keep = [keep_vert(v) for v in me.vertices]
+    bm = _bm.new(); bm.from_mesh(me); bm.verts.ensure_lookup_table()
+    # grobe Auswahl (Körperteil) großzügig: Fläche bleibt, wenn eine ihrer Ecken passt
+    dead = [f for f in bm.faces if not any(keep[v.index] for v in f.verts)]
+    _bm.ops.delete(bm, geom=dead, context="FACES")
+    bwi = bw.inverted()
+    for (pt, nrm) in planes:
+        pl = bwi @ pt; nl = (bwi.to_3x3() @ nrm).normalized()
+        geom = bm.verts[:] + bm.edges[:] + bm.faces[:]
+        _bm.ops.bisect_plane(bm, geom=geom, plane_co=pl, plane_no=nl, clear_inner=True, dist=1e-5)
+    if cuts:
+        _bm.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=cuts, use_grid_fill=True, smooth=1.0)
+    print("DERIVE", name, len(bm.faces), "Flächen")
+    loose = [v for v in bm.verts if not v.link_faces]
+    _bm.ops.delete(bm, geom=loose, context="VERTS")
+    bm.normal_update()
+    for v in bm.verts:
+        pw = bw @ v.co; nw = (bw.to_3x3() @ v.normal).normalized()
+        v.co = bw.inverted() @ (pw + nw * offset_fn(pw, nw))
+    bm.normal_update()
+    me2 = me; bm.to_mesh(me2); bm.free()
+    me2.materials.clear()
+    for m in mats: me2.materials.append(m)
+    for p in me2.polygons:
+        c = bw @ p.center; n = (bw.to_3x3() @ p.normal).normalized()
+        p.material_index = mat_fn(c, n)
+        p.use_smooth = True
+    bpy.ops.object.select_all(action="DESELECT"); bpy.context.view_layer.objects.active = o; o.select_set(True)
+    sm = o.modifiers.new("solid", "SOLIDIFY"); sm.thickness = thickness; sm.offset = -1
+    while o.modifiers[0].name != "solid": bpy.ops.object.modifier_move_up(modifier="solid")
+    bpy.ops.object.modifier_apply(modifier="solid")
+    return o
+
+FWD = Vector((0, -1, 0))
+# --- Handschuhe
+glove_team = gmat("TEAM_GLOVE", (1, 1, 1), 0.62, "nylon_n", 0.7)
+glove_palm = gmat("GLOVE_PALM", (0.06, 0.06, 0.065), 0.8, "leather_n", 0.5)
+glove_trim = gmat("GLOVE_TRIM", (0.03, 0.03, 0.035), 0.75, "knit_n", 0.6)
+for side in ("Left", "Right"):
+    hp = bone_head(side + "Hand"); i1 = bone_head(side + "HandIndex1"); p1 = bone_head(side + "HandPinky1")
+    m1 = bone_head(side + "HandMiddle1"); t2 = bone_head(side + "HandThumb2")
+    zf = (m1 - hp).normalized()
+    xs = (p1 - i1); xs = (xs - zf * xs.dot(zf)).normalized()
+    t = t2 - (i1 + p1) / 2; t = t - zf * t.dot(zf) - xs * t.dot(xs)
+    back = -t.normalized()
+    elbow = bone_head(side + "ForeArm"); fdir = (hp - elbow).normalized()
+    CUFF = 0.075
+    def is_hand(n, s=side): return n.startswith(s + "Hand")
+    def keep(v, s=side):
+        pw = bw @ v.co
+        if wsum(v, lambda n: is_hand(n, s)) > 0.25: return True
+        a = (pw - hp).dot(fdir)
+        return -CUFF < a < 0.02 and wsum(v, lambda n: n == s + "ForeArm" or is_hand(n, s)) > 0.5
+    def off(pw, nw, hp=hp, fdir=fdir, back=back):
+        a = (pw - hp).dot(fdir)
+        if a < 0.005:                                  # Stulpe: weiter, leicht ausgestellt
+            return 0.007 + 0.006 * min(1.0, -a / CUFF)
+        bk = max(0.0, nw.dot(back))
+        # Handrücken/Fingerrücken gepolstert, Handfläche dünn
+        return 0.0025 + 0.0045 * bk ** 1.2
+    def mfn(c, n, hp=hp, fdir=fdir, back=back):
+        a = (c - hp).dot(fdir)
+        if a < -CUFF + 0.01: return 2                  # Abschlusskante
+        if a >= 0.0 and n.dot(back) < -0.35: return 1  # Handfläche
+        return 0
+    def keep2(v, s=side):
+        return wsum(v, lambda n: is_hand(n, s) or n == s + "ForeArm") > 0.5
+    derive("GLOVE_" + side[0], keep2, off, [glove_team, glove_palm, glove_trim], mfn, planes=[(hp - fdir * CUFF, fdir)])
+
+# --- Knieschoner
+knee_cap = gmat("KNEE_CAP", (0.05, 0.052, 0.058), 0.55, "nylon_n", 0.35)
+knee_fab = gmat("KNEE_FABRIC", (0.025, 0.026, 0.03), 0.9, "knit_n", 0.8)
+knee_team = gmat("TEAM_KNEE", (1, 1, 1), 0.5, "nylon_n", 0.35)
+for side in ("Left", "Right"):
+    kh = bone_head(side + "Leg"); hh = bone_head(side + "UpLeg"); fh = bone_head(side + "Foot")
+    up = ((hh - kh).normalized() + (kh - fh).normalized()).normalized()
+    LO, HI = -0.125, 0.10
+    def keep(v, s=side, kh=kh, up=up):
+        pw = bw @ v.co; a = (pw - kh).dot(up)
+        return LO < a < HI and wsum(v, lambda n: n in (s + "Leg", s + "UpLeg")) > 0.6
+    def front(nw, up=up):
+        f = (nw - up * nw.dot(up)); 
+        return 0.0 if f.length < 1e-6 else f.normalized().dot(FWD)
+    def off(pw, nw, kh=kh, up=up):
+        a = (pw - kh).dot(up); f = max(0.0, front(nw))
+        edge = min(1.0, (a - LO) / 0.015, (HI - a) / 0.015)
+        seg = 0.5 + 0.5 * math.cos(2 * math.pi * (a - LO) / ((HI - LO) / 3))   # 3 Polstersegmente
+        pad = (0.016 + 0.007 * (1 - seg) ** 2) * f ** 1.1 + 0.02 * math.exp(-(a / 0.045) ** 2) * f ** 1.6
+        return 0.004 + pad * max(0.0, edge) ** 0.7
+    def mfn(c, n, kh=kh, up=up):
+        a = (c - kh).dot(up); f = front(n)
+        if f > 0.35:
+            return 2 if 0.055 < a < 0.075 else 0
+        return 1
+    def keep2(v, s=side):
+        return wsum(v, lambda n: n in (s + "Leg", s + "UpLeg")) > 0.5
+    derive("KNEE_" + side[0], keep2, off, [knee_cap, knee_fab, knee_team], mfn, 0.002, planes=[(kh + up * LO, up), (kh + up * HI, -up)], cuts=2)
+
+for k in ("GLOVE_L", "GLOVE_R", "KNEE_L", "KNEE_R"):
+    o = bpy.data.objects[k]; result[k.lower()] = o
+
 def tris(o): return sum(len(p.vertices) - 2 for p in o.data.polygons)
 if LOWPOLY:
     decimate(result["body"], 0.42)
     pass  # Trikot und Hose nicht reduzieren: sonst franst der Saum aus
     if tris(result["hair"]) > 1500: decimate(result["hair"], 1500 / tris(result["hair"]))
+    for k in ("glove_l", "glove_r"):
+        if tris(result[k]) > 1800: decimate(result[k], 1800 / tris(result[k]))
+    for k in ("knee_l", "knee_r"):
+        if tris(result[k]) > 2400: decimate(result[k], 2400 / tris(result[k]))
 for k, o in result.items(): print("TRIS", k, tris(o))
 print("HOEHE", H)
 

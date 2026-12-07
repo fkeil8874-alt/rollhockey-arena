@@ -267,5 +267,16 @@ static func create_mh(parent: Node3D, variant: int, colors: Dictionary) -> Dicti
 		m.roughness = 0.78; m.metallic = 0.0
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(0, m)
+	# Handschuhe und Knieschoner sind Teil der Figur (verformen sich mit Fingern/Knie): nur einfärben
+	for pn in ["GLOVE_L", "GLOVE_R", "KNEE_L", "KNEE_R"]:
+		var gi: MeshInstance3D = parts.get(pn)
+		if gi == null: continue
+		for si in gi.mesh.get_surface_count():
+			var sm = gi.mesh.surface_get_material(si)
+			if sm is StandardMaterial3D and String(sm.resource_name).begins_with("TEAM"):
+				var d: StandardMaterial3D = sm.duplicate()
+				d.albedo_color = colors.glove if pn.begins_with("GLOVE") else colors.socks
+				gi.set_surface_override_material(si, d)
+		if pn.begins_with("GLOVE") and colors.get("bare_hands", false): gi.visible = false
 	var M: Transform3D = model.global_transform.affine_inverse() * sk.global_transform
 	return {"model": model, "sk": sk, "M": M, "mi": body, "body": bm, "parts": parts}

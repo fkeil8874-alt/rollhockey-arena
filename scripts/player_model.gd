@@ -269,12 +269,12 @@ func _build_gear(T, M) -> void:
 		var g: Node3D = gear("skate"); add_child(g)
 		_recolor(g, {"TEAM": Color(T.c1), "WHEEL": wheel_col, "CUSHION": Color(T.c1).lightened(0.1)})
 		skates.append(g)
-	if not p.is_goalie:
+	if not p.is_goalie and not USE_MH:
 		for side in ["Left", "Right"]:
 			var kg := _att_m(side + "Leg", Vector3(0, -0.01, 0.06))
 			var kp: Node3D = gear("kneepad"); kg.add_child(kp)
 			_recolor(kp, {"TEAM": Color(T.c1)})
-	else:
+	if p.is_goalie:
 		pads = []
 		for i in 2:
 			var pd: Node3D = gear("goalie_pad"); add_child(pd)
@@ -285,6 +285,7 @@ func _build_gear(T, M) -> void:
 	# Handschuh-Stulpen am Handgelenk (Feldspieler und Torwart-Stockhand), Achse entlang des Unterarms
 	for side in ["Left", "Right"]:
 		if p.is_goalie and side == "Left": continue
+		if USE_MH: continue        # MakeHuman-Figuren tragen die Handschuhe als Teil des Modells
 		var hb := sk.find_bone(side + "Hand"); var fb := sk.find_bone(side + "ForeArm")
 		var hpos: Vector3 = MM * sk.get_bone_global_rest(hb).origin
 		var epos: Vector3 = MM * sk.get_bone_global_rest(fb).origin
