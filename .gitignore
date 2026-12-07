@@ -3,3 +3,5 @@ build/
 _to_delete/
 *.apk
 Godot.app/
+build/
+web/

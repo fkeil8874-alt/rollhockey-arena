@@ -37,6 +37,7 @@ func _ready() -> void:
 	add_child(audio)
 	rink = Rink.new()
 	add_child(rink)
+	PlayerModel.mobile_gear = low_quality
 	rink.build(low_quality)
 	_build_ball()
 	for sd in 2:

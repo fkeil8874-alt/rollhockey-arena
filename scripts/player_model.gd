@@ -222,6 +222,18 @@ func _recolor(root: Node, cols: Dictionary) -> void:
 			var m: Material = mi.mesh.surface_get_material(si)
 			if m == null: continue
 			var nm := m.resource_name
+			if nm == "MOBILE":
+				var tc: Color = cols.get("TEAM", Color.WHITE); var wc: Color = cols.get("WHEEL", Color("#f2d16b"))
+				var key2 = "M" + tc.to_html() + wc.to_html()
+				if not _gear_mats.has(key2):
+					if _mob_shader == null:
+						_mob_shader = Shader.new(); _mob_shader.code = MOBILE_SHADER
+					var sm := ShaderMaterial.new(); sm.shader = _mob_shader
+					sm.set_shader_parameter("team", tc); sm.set_shader_parameter("wheel", wc)
+					_gear_mats[key2] = sm
+				mi.set_surface_override_material(si, _gear_mats[key2])
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				continue
 			for k in cols:
 				if nm.begins_with(k):
 					var key = nm + Color(cols[k]).to_html()
@@ -234,7 +246,7 @@ func _recolor(root: Node, cols: Dictionary) -> void:
 func _build_gear(T, M) -> void:
 	if p.is_goalie:
 		var hg := _att_m("Head", Vector3(0, 0.1, -0.005))
-		var helm: Node3D = HELMET_SCN.instantiate(); hg.add_child(helm)
+		var helm: Node3D = gear("goalie_helmet"); hg.add_child(helm)
 		_recolor(helm, {"TEAM": Color(T.c1)})
 	# Rückennummer + Name, Brustnummer
 	var sg := _att_m("Spine2", Vector3(0, -0.06, -0.125), Basis(Vector3.UP, PI))
@@ -253,21 +265,21 @@ func _build_gear(T, M) -> void:
 	# Rollschuhe: Blender-Modell (Lederschuh mit Schnürung und Polsterkragen, Alu-Platte, 2 Achsen, 4 Rollen, Stopper) – lokal +Z = vorn
 	var wheel_col: Color = Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)
 	for i in 2:
-		var g: Node3D = SKATE_SCN.instantiate(); add_child(g)
+		var g: Node3D = gear("skate"); add_child(g)
 		_recolor(g, {"TEAM": Color(T.c1), "WHEEL": wheel_col, "CUSHION": Color(T.c1).lightened(0.1)})
 		skates.append(g)
 	if not p.is_goalie:
 		for side in ["Left", "Right"]:
 			var kg := _att_m(side + "Leg", Vector3(0, -0.01, 0.06))
-			var kp: Node3D = KNEE_SCN.instantiate(); kg.add_child(kp)
+			var kp: Node3D = gear("kneepad"); kg.add_child(kp)
 			_recolor(kp, {"TEAM": Color(T.c1)})
 	else:
 		pads = []
 		for i in 2:
-			var pd: Node3D = PAD_SCN.instantiate(); add_child(pd)
+			var pd: Node3D = gear("goalie_pad"); add_child(pd)
 			_recolor(pd, {"TEAM": Color(T.c1)})
 			pads.append(pd)
-		trapper = BLOCKER_SCN.instantiate(); add_child(trapper)
+		trapper = gear("goalie_blocker"); add_child(trapper)
 		_recolor(trapper, {"TEAM": Color(T.c1)})
 	# Handschuh-Stulpen am Handgelenk (Feldspieler und Torwart-Stockhand), Achse entlang des Unterarms
 	for side in ["Left", "Right"]:
@@ -280,7 +292,7 @@ func _build_gear(T, M) -> void:
 		if xax.length() < 0.1: xax = Vector3.FORWARD.cross(zax)
 		xax = xax.normalized(); var yax := zax.cross(xax)
 		var cg := _att_m(side + "ForeArm", hpos - epos, Basis(xax, yax, zax))
-		var cf: Node3D = CUFF_SCN.instantiate(); cg.add_child(cf)
+		var cf: Node3D = gear("glove_cuff"); cg.add_child(cf)
 		_recolor(cf, {"TEAM": Color(T.c1).darkened(0.4) if not p.is_goalie else Color(T.c1)})
 	stick_mi = MeshInstance3D.new()
 	stick_mi.mesh = Stick.mesh(Color(T.c1))
@@ -295,6 +307,36 @@ const PAD_SCN = preload("res://models/gear/goalie_pad.glb")
 const HELMET_SCN = preload("res://models/gear/goalie_helmet.glb")
 const BLOCKER_SCN = preload("res://models/gear/goalie_blocker.glb")
 const CUFF_SCN = preload("res://models/gear/glove_cuff.glb")
+## Handy-Stufe: leichte Modelle (ein Material, Eckfarben; Magenta = Vereinsfarbe, Cyan = Rollenfarbe)
+const MOBILE_SCN = {
+	"skate": preload("res://models/gear/skate_m.glb"), "kneepad": preload("res://models/gear/kneepad_m.glb"),
+	"goalie_pad": preload("res://models/gear/goalie_pad_m.glb"), "goalie_helmet": preload("res://models/gear/goalie_helmet_m.glb"),
+	"goalie_blocker": preload("res://models/gear/goalie_blocker_m.glb"), "glove_cuff": preload("res://models/gear/glove_cuff_m.glb")}
+const MOBILE_SHADER = """
+shader_type spatial;
+uniform vec3 team : source_color = vec3(1.0);
+uniform vec3 wheel : source_color = vec3(1.0, 0.85, 0.4);
+varying vec3 vc;
+void vertex() { vc = COLOR.rgb; }
+void fragment() {
+	vec3 c = vc;
+	if (c.r > 0.9 && c.g < 0.1 && c.b > 0.9) c = team;
+	else if (c.r < 0.1 && c.g > 0.9 && c.b > 0.9) c = wheel;
+	ALBEDO = c; ROUGHNESS = 0.55; SPECULAR = 0.4;
+}
+"""
+static var mobile_gear := false
+static var _mob_shader: Shader = null
+
+static func gear(name: String) -> Node3D:
+	if mobile_gear: return MOBILE_SCN[name].instantiate()
+	match name:
+		"skate": return SKATE_SCN.instantiate()
+		"kneepad": return KNEE_SCN.instantiate()
+		"goalie_pad": return PAD_SCN.instantiate()
+		"goalie_helmet": return HELMET_SCN.instantiate()
+		"goalie_blocker": return BLOCKER_SCN.instantiate()
+	return CUFF_SCN.instantiate()
 static var _gear_mats := {}
 
 static func w2l(x: float, y: float, z: float) -> Vector3: return Vector3(-z, y, x)

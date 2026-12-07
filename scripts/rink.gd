@@ -80,7 +80,16 @@ func _environment() -> void:
 	add_child(sun)
 	# Flutlicht-Reihen unter dem Dach: wie in echten Hallen kommt Licht aus vielen Richtungen,
 	# jeder Spieler wirft mehrere schwache Schatten (typischer TV-Look)
-	var nx := 6; var nz := 3
+	# Handy-Stufe: keine Strahler (jeder kostet auf dem ganzen Boden Rechenzeit) – dafür helleres Haupt- und Umgebungslicht
+	if low_quality:
+		sun.light_energy = 1.05
+		env.ambient_light_energy = 0.62
+		env.glow_enabled = false
+		env.fog_enabled = false
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_max_distance = 35.0
+	var nx := 0 if low_quality else 6
+	var nz := 3
 	for i in nx:
 		for j in nz:
 			var l := SpotLight3D.new()
@@ -134,26 +143,28 @@ func _floor() -> void:
 			img.fill_rect(Rect2i(clampi(x, 0, T - 1), y0, 1, maxi(1, y1 - y0)), base.darkened(0.25))   # Stoßfuge
 			x += ln
 		img.fill_rect(Rect2i(0, clampi(y0, 0, T - 1), T, 1), Color("#a57a48"))                    # Längsfuge
-	# Fugen als Höhenkarte -> Normalmap (Dielen leicht gewölbt, Fugen vertieft)
-	var hm := Image.create(T, T, false, Image.FORMAT_RGB8)
-	for yy in T:
-		for xx in T:
-			var c0 := img.get_pixel(xx, yy)
-			var lum := c0.get_luminance()
-			hm.set_pixel(xx, yy, Color(lum, lum, lum))
-	hm.bump_map_to_normal_map(2.5)
-	hm.generate_mipmaps()
+	# Fugen als Höhenkarte -> Normalmap (nur volle Qualität)
+	var hm: Image = null
+	if not low_quality:
+		hm = Image.create(T, T, false, Image.FORMAT_RGB8)
+		for yy in T:
+			for xx in T:
+				var c0 := img.get_pixel(xx, yy)
+				var lum := c0.get_luminance()
+				hm.set_pixel(xx, yy, Color(lum, lum, lum))
+		hm.bump_map_to_normal_map(2.5)
+		hm.generate_mipmaps()
 	img.generate_mipmaps()
 	var wood := StandardMaterial3D.new()
 	wood.albedo_texture = ImageTexture.create_from_image(img)
 	wood.albedo_color = Color(0.86, 0.84, 0.82)
-	wood.normal_enabled = true
-	wood.normal_texture = ImageTexture.create_from_image(hm)
+	wood.normal_enabled = not low_quality
+	if hm: wood.normal_texture = ImageTexture.create_from_image(hm)
 	wood.normal_scale = 0.35
 	# Hallenlack: Holz darunter matt, Lackschicht spiegelt Lampen und Spieler
 	wood.roughness = 0.45
 	wood.metallic_specular = 0.6
-	wood.clearcoat_enabled = true
+	wood.clearcoat_enabled = not low_quality
 	wood.clearcoat = 0.6
 	wood.clearcoat_roughness = 0.13
 	wood.uv1_scale = Vector3(W / 2.0, H / 2.0, 1)
