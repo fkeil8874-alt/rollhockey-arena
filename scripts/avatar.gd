@@ -77,6 +77,8 @@ static var cache := {}   # je Variante: {mesh, skin_renamed}
 
 static func std_name(n: String) -> String:
 	if MAP.has(n): return MAP[n]
+	if n.begins_with("mixamorig_"): return n.substr(10)
+	if n.begins_with("mixamorig:"): return n.substr(10)
 	# Finger: "Bip01 L Finger21" -> LeftHandMiddle2
 	var re := RegEx.new(); re.compile("^Bip01 ([LR]) Finger(\\d)(\\d?)$")
 	var m := re.search(n)
@@ -192,3 +194,78 @@ static func _masked_mesh(mi: MeshInstance3D, sk: Skeleton3D, model: Node3D) -> M
 		a[Mesh.ARRAY_TEX_UV2] = uv2
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 	return out
+
+
+# ---------- Neue Spieler aus MakeHuman (tools/build_human.py, CC0) ----------
+# Getrennte Meshes: BODY (Haut), JERSEY + SHORTS (echte Kleidung mit Falten, weiß -> Vereinsfarbe), HAIR, EYES, BROWS
+const MH_COUNT := 6
+const MH_BODY_SHADER = """
+shader_type spatial;
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic;
+uniform vec3 skin_tint = vec3(1.0);
+uniform vec4 socks : source_color = vec4(0.8, 0.1, 0.1, 1.0);
+uniform vec4 glove : source_color = vec4(0.15, 0.15, 0.17, 1.0);
+uniform float bare_hands = 0.0;
+varying vec4 mask;
+void vertex() { mask = COLOR; }
+void fragment() {
+	if (mask.b > 0.5) { discard; }               // Füße: darüber sitzen die Rollschuhe
+	vec3 t = texture(albedo_tex, UV).rgb;
+	vec3 c = t * skin_tint; float sk = 1.0;
+	float lum = dot(t, vec3(0.3, 0.59, 0.11));
+	if (mask.g > 0.5) { c = socks.rgb * (0.85 + 0.3 * lum); sk = 0.0; }        // Stutzen
+	if (mask.r > 0.5 && bare_hands < 0.5) { c = glove.rgb * (0.75 + 0.5 * lum); sk = 0.0; }  // Handschuhe
+	ALBEDO = c;
+	ROUGHNESS = mix(0.85, 0.55, sk);
+	SPECULAR = mix(0.25, 0.4, sk);
+	SSS_STRENGTH = 0.3 * sk;
+	RIM = 0.12; RIM_TINT = 0.5;
+}
+"""
+static var mh_shader: Shader
+
+static func create_mh(parent: Node3D, variant: int, colors: Dictionary) -> Dictionary:
+	var v := variant % MH_COUNT
+	var model: Node3D = load("res://models/mh/p%d.glb" % v).instantiate()
+	var sk: Skeleton3D = model.find_children("*", "Skeleton3D", true, false)[0]
+	for i in sk.get_bone_count():
+		var nn = std_name(sk.get_bone_name(i))
+		if nn != sk.get_bone_name(i): sk.set_bone_name(i, nn)
+	var parts := {}
+	for c in sk.get_children():
+		if c is MeshInstance3D:
+			parts[String(c.name)] = c
+			var skin: Skin = c.skin
+			if skin != null and not skin.has_meta("renamed"):
+				for b in skin.get_bind_count():
+					var nb = std_name(skin.get_bind_name(b))
+					if nb != skin.get_bind_name(b): skin.set_bind_name(b, nb)
+				skin.set_meta("renamed", true)
+	parent.add_child(model)
+	var body: MeshInstance3D = parts["BODY"]
+	var key = "mh%d" % v
+	var src_mat: Material = body.mesh.surface_get_material(0)
+	if not cache.has(key):
+		cache[key] = {"mesh": _masked_mesh(body, sk, model), "tex": src_mat.albedo_texture if src_mat is BaseMaterial3D else null}
+	body.mesh = cache[key].mesh
+	if mh_shader == null:
+		mh_shader = Shader.new(); mh_shader.code = MH_BODY_SHADER
+	var bm := ShaderMaterial.new(); bm.shader = mh_shader
+	bm.set_shader_parameter("albedo_tex", cache[key].tex)
+	bm.set_shader_parameter("skin_tint", colors.get("skin", Vector3.ONE))
+	bm.set_shader_parameter("socks", colors.socks); bm.set_shader_parameter("glove", colors.glove)
+	if colors.get("bare_hands", false): bm.set_shader_parameter("bare_hands", 1.0)
+	body.set_surface_override_material(0, bm)
+	# Trikot und Hose: Stoff mit Falten (Normal-/AO-Map aus MakeHuman), Farbe vom Verein
+	for pn in ["JERSEY", "SHORTS"]:
+		var mi: MeshInstance3D = parts.get(pn)
+		if mi == null: continue
+		var m0 = mi.mesh.surface_get_material(0)
+		var m: StandardMaterial3D = (m0.duplicate() if m0 is StandardMaterial3D else StandardMaterial3D.new())
+		m.albedo_texture = null
+		m.albedo_color = colors.jersey if pn == "JERSEY" else colors.shorts
+		m.roughness = 0.78; m.metallic = 0.0
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mi.set_surface_override_material(0, m)
+	var M: Transform3D = model.global_transform.affine_inverse() * sk.global_transform
+	return {"model": model, "sk": sk, "M": M, "mi": body, "body": bm, "parts": parts}

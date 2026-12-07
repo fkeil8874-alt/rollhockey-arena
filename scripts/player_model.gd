@@ -14,7 +14,8 @@ const CHILD = {"LeftHand": "LeftHandMiddle1", "RightHand": "RightHandMiddle1", "
 	"LeftArm": "LeftForeArm", "LeftForeArm": "LeftHand", "RightArm": "RightForeArm", "RightForeArm": "RightHand",
 	"LeftUpLeg": "LeftLeg", "LeftLeg": "LeftFoot", "LeftFoot": "LeftToeBase", "RightUpLeg": "RightLeg", "RightLeg": "RightFoot", "RightFoot": "RightToeBase"}
 
-static var mats := {}      # Material-Cache je Team
+static var mats := {}
+static var USE_MH := true   # neue MakeHuman-Spieler (false = alte Rocketbox-Figuren)      # Material-Cache je Team
 
 var sim
 var p                      # sim.P
@@ -77,8 +78,8 @@ func _ready() -> void:
 	var kk = float((p.num * 13 + p.team * 7) % 7) / 6.0
 	var skin = Vector3(1.0, 0.97, 0.95).lerp(Vector3(0.9, 0.84, 0.8), kk * 0.6)
 	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.darkened(0.4), "skin": skin}
-	var variant = (p.num * 7 + p.team * 5 + p.name.length()) % 2
-	var av = Avatar.create(self, variant, colors)
+	var variant = (p.num * 7 + p.team * 5 + p.name.length())
+	var av = Avatar.create_mh(self, variant, colors) if USE_MH else Avatar.create(self, variant % 2, colors)
 	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
 	up_s = (MMi.basis * Vector3.UP).normalized()
 	for n in BN:

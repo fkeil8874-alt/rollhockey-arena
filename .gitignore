@@ -5,3 +5,7 @@ _to_delete/
 Godot.app/
 build/
 web/
+models/mh/*.png
+models/mh/*.jpg
+models/mh/*.png.import
+models/mh/*.jpg.import
