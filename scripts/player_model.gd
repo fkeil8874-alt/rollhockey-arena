@@ -68,7 +68,8 @@ var start_k = 0.0
 var feint_t := 0.0          # Körpertäuschung (mit/ohne Ball): erst Gewicht zur Täuschseite, dann weg
 var feint_side := 1.0
 var last_lat := 0.0
-var def_k := 0.0            # Abwehrhaltung gegen den Ballführer
+var def_k := 0.0
+var relax := 0.0            # 1 = locker/aufrecht gleiten (ohne Ball, wenig Einsatz)            # Abwehrhaltung gegen den Ballführer
 const TOE_SIGN := 1.0       # Vorzeichen der V-Stellung (falls die Füße nach innen zeigen: -1)
 var F = Vector3.RIGHT
 var R = Vector3.BACK
@@ -542,8 +543,13 @@ func update_pose(dt: float, now: float) -> void:
 	var A = amp * (1 - stop) * (1 - cw)
 	if not p.is_goalie:
 		# Rollhockey-Grundhaltung: tiefe Knie, Oberkörper 45-55° vor, Schulter-Knie-Zehe auf einer Linie
-		hip_y = 0.77 - 0.06 * kk - 0.04 * eff - 0.05 * stop - 0.04 * cw
-		lean = 0.95 + 0.1 * kk + 0.06 * eff + (0.05 if p.sprinting else 0.0)
+		# Haltung je Situation (YouTube-Analyse echter Spiele): ohne Ball beim Gleiten deutlich aufrechter,
+		# mit Ball tiefer, im Zweikampf am tiefsten; nie ganz gestreckt
+		var has_ball = 1.0 if ball.owner == p else 0.0
+		var relax_t = clamp(1.0 - eff * 1.7, 0.0, 1.0) * (1.0 - has_ball) * (1.0 - def_k)
+		relax += (relax_t - relax) * min(1.0, dt * 2.5)
+		hip_y = 0.79 + 0.06 * relax - 0.05 * kk * (1.0 - relax) - 0.05 * eff - 0.035 * has_ball - 0.05 * stop - 0.04 * cw
+		lean = 0.9 + 0.12 * kk + 0.07 * eff + 0.07 * has_ball - 0.3 * relax + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
 		lean = min(lean, 1.1)
 		# Abwehr gegen den Ballführer: tiefer, Gewicht vorn, Schläger flach am Boden vor dem Gegner
@@ -583,7 +589,9 @@ func update_pose(dt: float, now: float) -> void:
 		for i in 2:
 			for j in 3: fs[i][j] += (feet[i][j] - fs[i][j]) * kf
 			feet[i] = fs[i].duplicate()
-		hip_y -= 0.025 * A * abs(sin(ph))
+		# Federn im Schrittrhythmus: beim Aufsetzen einsinken, beim Abdruck strecken (Knie nie starr)
+		hip_y -= 0.045 * A * abs(sin(ph)) - 0.012 * A
+		lean += 0.05 * A * abs(cos(ph))
 	else:
 		bf = p.bf
 		hip_y = L3(0.71, 0.37, bf); lean = L3(0.38, 0.12, bf)
@@ -608,16 +616,22 @@ func update_pose(dt: float, now: float) -> void:
 			if isn >= 0: f.set_blend_shape_value(isn, ms)
 	if cel > 0: hip_y += 0.06 * cel; lean *= 1 - 0.7 * cel
 	elif cel < 0: lean += 0.25 * (-cel)
-	var shift_x = -0.1 * cw + 0.14 * swing; var shift_z = 0.09 * cw - 0.08 * swing
-	var sway = (sin(ph) * 0.06 * A if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
+	# Gewichtsverlagerung beim Schuss: Ausholen = tief ins hintere Bein, Abschluss = nach vorn aufs vordere
+	var shift_x = -0.13 * cw + 0.18 * swing; var shift_z = 0.12 * cw - 0.1 * swing
+	if not p.is_goalie: hip_y += -0.04 * cw + 0.03 * sin(min(1.0, swing) * PI)
+	var idle = clamp(1.0 - sp / 1.2, 0.0, 1.0)
+	var sway = (sin(ph) * 0.09 * A + sin(now * 1.3 + p.num) * 0.025 * idle if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
 	model.position = w2l(shift_x, 0, shift_z + roll * 0.3 + sway)
 	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z))
 	if not p.is_goalie:
-		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, sin(ph) * 0.1 * A) * rq.Hips)
+		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
+		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, sin(ph) * 0.22 * A) * rq.Hips)
 	var sl = func(f): return dir_w(sin(lean * f), cos(lean * f), sin(roll) * f * 1.3)
 	aim_bone("Spine", sl.call(0.45)); aim_bone("Spine1", sl.call(0.8)); aim_bone("Spine2", sl.call(1.0)); aim_bone("Neck", sl.call(0.15))
 	var breathe = sin(now * 2.1 + p.num) * 0.02
-	_post_rot("Spine1", cdir["Spine1"], sin(ph) * 0.14 * A + breathe)
+	# Schultern gegen das Becken (Gegenrotation), dazu Atmen und kleine Gewichtswechsel im Stand
+	_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.2 * A + breathe)
+	_post_rot("Spine2", cdir["Spine2"], -sin(ph) * 0.12 * A)
 	# Schuss: Oberkörper dreht beim Ausholen zur Schlägerseite ein und beim Durchschwung heraus
 	if not p.is_goalie:
 		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)
