@@ -27,27 +27,34 @@ def tube_curve(pts, r, material, cyclic=False, res=3):
     smooth(co, 1.2)
     return co
 
-# ---------------------------------------------------------------- Beinschoner
+# ---------------------------------------------------------------- Beinschoner (Rollhockey, Vorbild Azemad V-GUARD)
+# World Skate Art. 10.5: oben max. 30 cm, unten 25 cm breit, max. 65 cm hoch inkl. Fußschutz, max. 5 cm dick.
+# Glatte, leicht gewölbte schwarze Platte (Kunstleder) mit abgerundeten Ecken, unten eine runde Fußkappe
+# über der Rollschuhspitze; hinten Riemen. Modell 0,62 m hoch (Spiel streckt es zwischen Knöchel und Knie),
+# Vorderseite -Y (= Godot +Z). Paspel in Vereinsfarbe (TEAM).
 def build_pad():
     reset()
-    M = {"pad": mat("PAD_BASE", srgb("#f1f2f4"), 0.55, 0.0, 0.15), "team": mat("TEAM_PAD", srgb("#ffffff"), 0.5),
-         "edge": mat("PAD_EDGE", srgb("#16171a"), 0.6), "strap": mat("STRAP", srgb("#101112"), 0.7)}
-    L = 0.62; HW = 0.135
-    # Körper: gewölbte Platte vor dem Bein mit 4 senkrechten Polsterwülsten, oben Kniewulst, unten Fußkappe
-    ROWS, COLS = 40, 36
+    M = {"pad": mat("PAD_BASE", srgb("#17181b"), 0.42, 0.0, 0.25), "team": mat("TEAM_PAD", srgb("#ffffff"), 0.45),
+         "cap": mat("PAD_CAP", srgb("#101113"), 0.35, 0.0, 0.4), "strap": mat("STRAP", srgb("#0c0c0d"), 0.75)}
+    L = 0.62; Z0 = 0.05
+    def half_w(z):                       # 25 cm unten -> 30 cm oben
+        t = (z - Z0) / (L - Z0)
+        return 0.125 + 0.025 * t
+    ROWS, COLS = 20, 16
     bm = bmesh.new(); grid = []
     for i in range(ROWS + 1):
-        z = L * i / ROWS
+        z = Z0 + (L - Z0) * i / ROWS
         row = []
         for j in range(COLS + 1):
             u = -1 + 2 * j / COLS
-            x = u * HW
-            roll = abs(math.sin(math.pi * (u + 1) * 2.0)) ** 0.6       # 4 Wülste
-            wrap = 0.05 * (u ** 2)                                       # Seiten nach hinten gebogen
-            knee = 0.035 * math.exp(-((z - 0.53) / 0.05) ** 2)          # Kniewulst
-            y = -0.07 - 0.018 * roll * (1 - 0.6 * abs(u) ** 4) - knee + wrap
-            # Fußkappe: unten nach vorn
-            if z < 0.07: y -= 0.06 * (1 - z / 0.07) ** 2
+            hw = half_w(z)
+            # abgerundete Ecken oben (R 4 cm), unten schmaler zur Kappe
+            rt = 0.04
+            if z > L - rt:
+                dz = (z - (L - rt)) / rt
+                hw = hw - rt + rt * math.sqrt(max(0.0, 1 - dz * dz))
+            x = u * hw
+            y = -0.065 - 0.012 * (1 - u * u) + 0.03 * u * u      # vorn leicht gewölbt, Seiten ums Bein
             row.append(bm.verts.new((x, y, z)))
         grid.append(row)
     for i in range(ROWS):
@@ -55,27 +62,46 @@ def build_pad():
             bm.faces.new((grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j]))
     gco = [[v.co.copy() for v in r] for r in grid]
     pad = obj_from_bm(bm, "pad", M["pad"])
-    pad.data.materials.append(M["team"])
     add_mod(pad, "SOLIDIFY", thickness=0.045, offset=1, use_rim=True)
-    add_mod(pad, "BEVEL", width=0.004, segments=2, limit_method="ANGLE")
-    apply_all(pad)
-    for p in pad.data.polygons:
-        c = p.center
-        if abs(c.x) > HW * 0.72 and 0.12 < c.z < 0.5 and c.y < -0.06: p.material_index = 1    # Seitenstreifen in Vereinsfarbe
-        if 0.5 < c.z < 0.56 and c.y < -0.08: p.material_index = 1                           # Band unter dem Knie
-    smooth(pad, 0.8)
+    add_mod(pad, "BEVEL", width=0.012, segments=3, limit_method="ANGLE")
+    apply_all(pad); smooth(pad, 0.9)
     parts = [pad]
-    # dunkle Randpaspel
-    loop = [gco[0][j] for j in range(COLS + 1)] + [gco[i][COLS] for i in range(1, ROWS + 1)] + \
-           [gco[ROWS][j] for j in range(COLS - 1, -1, -1)] + [gco[i][0] for i in range(ROWS - 1, 0, -1)]
-    parts.append(tube_curve([(c.x, c.y - 0.004, c.z) for c in loop], 0.006, M["edge"], True))
-    # Riemen hinten um die Wade (2 Stück)
-    for zc in (0.2, 0.42):
+    # Schriftzug-Feld oben vorn in Vereinsfarbe (beim Original sitzt dort das Markenlogo)
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=1.0)
+    for v in bm.verts: v.co = Vector((v.co.x * 0.17, v.co.y * 0.006, v.co.z * 0.034))
+    logo = obj_from_bm(bm, "logo", M["team"])
+    logo.location = (0, -0.121, L - 0.075)
+    add_mod(logo, "BEVEL", width=0.0025, segments=2); apply_all(logo)
+    parts.append(logo)
+    # Fußkappe: runde Schale um die Rollschuhspitze (max. 25 cm breit, 11 cm hoch, 20 cm lang)
+    bm = bmesh.new(); rings = []
+    NS, NZ = 28, 8
+    for k in range(NZ + 1):
+        h = 0.105 * k / NZ
+        sc = 1.0 - 0.18 * (k / NZ) ** 1.5
+        ring = []
+        for m in range(NS + 1):
+            t = math.pi * m / NS
+            x = 0.122 * math.cos(t) * sc
+            y = -0.03 - 0.2 * math.sin(t) * sc
+            ring.append(bm.verts.new((x, y, h - 0.04)))
+        rings.append(ring)
+    for k in range(NZ):
+        for m in range(NS):
+            bm.faces.new((rings[k][m], rings[k][m + 1], rings[k + 1][m + 1], rings[k + 1][m]))
+    cap = obj_from_bm(bm, "cap", M["cap"])
+    add_mod(cap, "SOLIDIFY", thickness=0.022, offset=1, use_rim=True)
+    add_mod(cap, "BEVEL", width=0.008, segments=3, limit_method="ANGLE")
+    apply_all(cap); smooth(cap, 1.0)
+    parts.append(cap)
+    # Riemen hinten um die Wade (3 Stück)
+    for zc in (0.2, 0.36, 0.52):
         pts = []
         for k in range(25):
             a = math.pi * k / 24
-            pts.append((math.cos(a) * HW * 0.95, 0.02 + math.sin(a) * 0.07, zc))
-        parts.append(tube_curve(pts, 0.008, M["strap"], False, 1))
+            pts.append((math.cos(a) * 0.115, 0.01 + math.sin(a) * 0.065, zc))
+        parts.append(tube_curve(pts, 0.009, M["strap"], False, 1))
     finalize(parts, "goalie_pad")
 
 # ---------------------------------------------------------------- Torwarthelm mit Gitter
@@ -157,4 +183,6 @@ def build_cuff():
         parts.append(tube_curve(pts, 0.006, M["roll"], True))
     finalize(parts, "glove_cuff")
 
-build_pad(); build_helmet(); build_blocker(); build_cuff()
+ONLY = sys.argv[sys.argv.index("--") + 2:] if "--" in sys.argv else []
+for fn in (build_pad, build_helmet, build_blocker, build_cuff):
+    if not ONLY or fn.__name__.replace("build_", "") in ONLY: fn()
