@@ -4,11 +4,13 @@ Aufruf: python3 mobile_lod.py -- <glb-ordner>
 """
 import bpy, sys, os
 D = sys.argv[sys.argv.index("--") + 1]
-TARGET = {"skate": 2600, "kneepad": 1300, "goalie_pad": 1500, "goalie_helmet": 1800, "goalie_blocker": 600, "glove_cuff": 400}
+TARGET = {"skate": 2600, "kneepad": 1300, "goalie_pad": 1500, "goalie_helmet": 1800, "goalie_blocker": 600, "glove_cuff": 400, "glove_back": 500, "glove_finger": 120}
 
 for name, tris in TARGET.items():
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    if not os.path.exists(os.path.join(D, name + ".glb")): continue
     bpy.ops.import_scene.gltf(filepath=os.path.join(D, name + ".glb"))
+    if not os.path.exists(os.path.join(D, name + ".glb")): continue
     obs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     ob = obs[0]
     me = ob.data

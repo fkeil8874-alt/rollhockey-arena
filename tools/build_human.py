@@ -194,7 +194,7 @@ for c in ("jersey", "shorts"):
 def tris(o): return sum(len(p.vertices) - 2 for p in o.data.polygons)
 if LOWPOLY:
     decimate(result["body"], 0.42)
-    decimate(result["jersey"], 0.6); decimate(result["shorts"], 0.6)
+    pass  # Trikot und Hose nicht reduzieren: sonst franst der Saum aus
     if tris(result["hair"]) > 1500: decimate(result["hair"], 1500 / tris(result["hair"]))
 for k, o in result.items(): print("TRIS", k, tris(o))
 print("HOEHE", H)

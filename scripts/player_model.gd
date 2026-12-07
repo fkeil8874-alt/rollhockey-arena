@@ -294,11 +294,48 @@ func _build_gear(T, M) -> void:
 		xax = xax.normalized(); var yax := zax.cross(xax)
 		var cg := _att_m(side + "ForeArm", hpos - epos, Basis(xax, yax, zax))
 		var cf: Node3D = gear("glove_cuff"); cg.add_child(cf)
-		_recolor(cf, {"TEAM": Color(T.c1).darkened(0.4) if not p.is_goalie else Color(T.c1)})
+		var gcol: Color = Color(T.c1).darkened(0.35) if not p.is_goalie else Color(T.c1)
+		_recolor(cf, {"TEAM": gcol})
+		_build_glove(side, gcol)
 	stick_mi = MeshInstance3D.new()
 	stick_mi.mesh = Stick.mesh(Color(T.c1))
 	stick_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(stick_mi)
+
+## Handschuh: Polster auf dem Handrücken und auf jedem Fingerglied (bewegen sich mit den Fingerknochen)
+func _rest_m(bone: String) -> Vector3:
+	return MM * sk.get_bone_global_rest(sk.find_bone(bone)).origin
+
+func _build_glove(side: String, col: Color) -> void:
+	if sk.find_bone(side + "HandMiddle1") < 0: return
+	var hp := _rest_m(side + "Hand")
+	var i1 := _rest_m(side + "HandIndex1"); var p1 := _rest_m(side + "HandPinky1"); var m1 := _rest_m(side + "HandMiddle1")
+	var zf := (m1 - hp).normalized()                         # Richtung Finger
+	var xs := (p1 - i1); xs = (xs - zf * xs.dot(zf)).normalized()  # quer über die Knöchel
+	var t := _rest_m(side + "HandThumb2") - (i1 + p1) * 0.5
+	t = t - zf * t.dot(zf) - xs * t.dot(xs)
+	var yb := -t.normalized()                                 # Handrücken (weg vom Daumen/der Handfläche)
+	if t.length() < 0.002: yb = zf.cross(xs).normalized()
+	xs = yb.cross(zf).normalized()
+	var bk := _att_m(side + "Hand", (m1 - hp) * 0.08 + yb * 0.012, Basis(xs, yb, zf))
+	var gb: Node3D = gear("glove_back"); bk.add_child(gb)
+	_recolor(gb, {"TEAM": col})
+	if mobile_gear: return                                    # Handy: Fingerpolster sparen (viele kleine Objekte)
+	for f in ["Index", "Middle", "Ring", "Pinky", "Thumb"]:
+		for k in [1, 2, 3]:
+			var bn: String = side + "Hand" + f + str(k)
+			if sk.find_bone(bn) < 0: continue
+			var a := _rest_m(bn)
+			var b: Vector3
+			if k < 3: b = _rest_m(side + "Hand" + f + str(k + 1))
+			else: b = a + (a - _rest_m(side + "Hand" + f + str(k - 1))) * 0.8
+			var z := (b - a); var l := z.length(); z = z / max(l, 0.001)
+			var y := yb - z * yb.dot(z); if y.length() < 0.05: y = xs.cross(z)
+			y = y.normalized(); var x := y.cross(z).normalized()
+			var sc := Vector3(1.0 if f != "Thumb" else 1.1, 1.0, l / 0.03 * 1.05)
+			var fn := _att_m(bn, z * -0.002, Basis(x * sc.x, y * sc.y, z * sc.z))
+			var fp: Node3D = gear("glove_finger"); fn.add_child(fp)
+			_recolor(fp, {"TEAM": col})
 
 # ---------- Mathe-Helfer ----------
 ## Web-Koordinaten (x vorn, y oben, z rechts) -> lokale Godot-Koordinaten dieses Nodes (+Z vorn, -X rechts)
@@ -308,11 +345,14 @@ const PAD_SCN = preload("res://models/gear/goalie_pad.glb")
 const HELMET_SCN = preload("res://models/gear/goalie_helmet.glb")
 const BLOCKER_SCN = preload("res://models/gear/goalie_blocker.glb")
 const CUFF_SCN = preload("res://models/gear/glove_cuff.glb")
+const GBACK_SCN = preload("res://models/gear/glove_back.glb")
+const GFINGER_SCN = preload("res://models/gear/glove_finger.glb")
 ## Handy-Stufe: leichte Modelle (ein Material, Eckfarben; Magenta = Vereinsfarbe, Cyan = Rollenfarbe)
 const MOBILE_SCN = {
 	"skate": preload("res://models/gear/skate_m.glb"), "kneepad": preload("res://models/gear/kneepad_m.glb"),
 	"goalie_pad": preload("res://models/gear/goalie_pad_m.glb"), "goalie_helmet": preload("res://models/gear/goalie_helmet_m.glb"),
-	"goalie_blocker": preload("res://models/gear/goalie_blocker_m.glb"), "glove_cuff": preload("res://models/gear/glove_cuff_m.glb")}
+	"goalie_blocker": preload("res://models/gear/goalie_blocker_m.glb"), "glove_cuff": preload("res://models/gear/glove_cuff_m.glb"),
+	"glove_back": preload("res://models/gear/glove_back_m.glb"), "glove_finger": preload("res://models/gear/glove_finger_m.glb")}
 const MOBILE_SHADER = """
 shader_type spatial;
 uniform vec3 team : source_color = vec3(1.0);
@@ -337,6 +377,8 @@ static func gear(name: String) -> Node3D:
 		"goalie_pad": return PAD_SCN.instantiate()
 		"goalie_helmet": return HELMET_SCN.instantiate()
 		"goalie_blocker": return BLOCKER_SCN.instantiate()
+		"glove_back": return GBACK_SCN.instantiate()
+		"glove_finger": return GFINGER_SCN.instantiate()
 	return CUFF_SCN.instantiate()
 static var _gear_mats := {}
 
