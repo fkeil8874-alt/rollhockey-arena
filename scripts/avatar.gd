@@ -267,6 +267,20 @@ static func create_mh(parent: Node3D, variant: int, colors: Dictionary) -> Dicti
 		m.roughness = 0.78; m.metallic = 0.0
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(0, m)
+	# Rollschuhe sind Teil der Figur (Stiefel am Fuß, Schaft folgt dem Schienbein): Panel, Rollen, Dämpfer einfärben
+	for pn in ["SKATE_L", "SKATE_R"]:
+		var si_: MeshInstance3D = parts.get(pn)
+		if si_ == null: continue
+		for si in si_.mesh.get_surface_count():
+			var sm = si_.mesh.surface_get_material(si)
+			if not (sm is StandardMaterial3D): continue
+			var nm := String(sm.resource_name); var c = null
+			if nm.begins_with("TEAM"): c = colors.socks
+			elif nm.begins_with("WHEEL"): c = colors.get("wheel", Color("#f2d16b"))
+			elif nm.begins_with("CUSHION"): c = Color(colors.socks).lightened(0.1)
+			if c != null:
+				var d: StandardMaterial3D = sm.duplicate(); d.albedo_color = c
+				si_.set_surface_override_material(si, d)
 	# Handschuhe und Knieschoner sind Teil der Figur (verformen sich mit Fingern/Knie): nur einfärben
 	for pn in ["GLOVE_L", "GLOVE_R", "KNEE_L", "KNEE_R"]:
 		var gi: MeshInstance3D = parts.get(pn)

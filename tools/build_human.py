@@ -6,7 +6,7 @@
 # Körper (Material SKIN), Trikot (JERSEY) und kurze Hose (SHORTS) mit echten Stofffalten,
 # Haare (HAIR), Augen (EYES), Augenbrauen (BROWS). Polygonzahl fürs Handy reduziert.
 import sys, bpy, addon_utils, importlib, os, math
-from mathutils import Vector
+from mathutils import Vector, Matrix
 
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
 OUT = args[0]
@@ -325,6 +325,42 @@ for side in ("Left", "Right"):
     def keep2(v, s=side):
         return wsum(v, lambda n: n in (s + "Leg", s + "UpLeg")) > 0.5
     derive("KNEE_" + side[0], keep2, off, [knee_cap, knee_fab, knee_team], mfn, 0.002, planes=[(kh + up * LO, up), (kh + up * HI, -up)], cuts=2)
+
+
+# --- Rollschuhe: Stiefel fest am Fuß, Schaftrand weich zum Schienbein (folgt dem Bein beim Vorbeugen)
+SKATE_GLB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models", "gear", "skate.glb")
+GAME_FOOT_PITCH = math.atan2(0.55, 0.8)       # so richtet player_model.gd den Fuß aus (Knöchel -> Zehen, nach unten)
+for side in ("Left", "Right"):
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=SKATE_GLB)
+    new = [o for o in bpy.data.objects if o not in before]
+    sko = [o for o in new if o.type == "MESH"][0]
+    for o in new:
+        if o != sko: bpy.data.objects.remove(o, do_unlink=True)
+    sko.parent = None
+    bpy.ops.object.select_all(action="DESELECT"); bpy.context.view_layer.objects.active = sko; sko.select_set(True)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    me = sko.data
+    zloc = [v.co.z for v in me.vertices]            # Skate-Höhe: Boden 0, Knöchel 0.17
+    fh = bone_head(side + "Foot"); th = bone_head(side + "ToeBase")
+    d = th - fh; horiz = Vector((d.x, d.y, 0)).normalized()
+    rest_pitch = math.atan2(-d.z, Vector((d.x, d.y)).length)
+    yaw = math.atan2(horiz.x, -horiz.y)             # Skate schaut nach -Y
+    # Im Spiel steht der Fuß um GAME_FOOT_PITCH geneigt; die Ruhelage hat rest_pitch -> Unterschied ausgleichen,
+    # damit die Rollen flach am Boden stehen, wenn das Spiel den Fuß ausrichtet.
+    tilt = rest_pitch - GAME_FOOT_PITCH
+    M = Matrix.Translation(fh) @ Matrix.Rotation(-yaw, 4, "Z") @ Matrix.Rotation(tilt, 4, "X") @ Matrix.Translation((0, 0, -0.17))
+    me.transform(M)
+    sko.name = "SKATE_" + side[0]; me.name = sko.name
+    for gname, wfn in ((("mixamorig:" + side + "Foot"), lambda z: 1.0 - max(0.0, min(1.0, (z - 0.19) / 0.07)) * 0.65),
+                       (("mixamorig:" + side + "Leg"), lambda z: max(0.0, min(1.0, (z - 0.19) / 0.07)) * 0.65)):
+        vg = sko.vertex_groups.new(name=gname)
+        for i, z in enumerate(zloc):
+            w = wfn(z)
+            if w > 0.001: vg.add([i], w, "REPLACE")
+    sko.parent = root
+    am = sko.modifiers.new("Armature", "ARMATURE"); am.object = root
+    result["skate_" + side[0].lower()] = sko
 
 for k in ("GLOVE_L", "GLOVE_R", "KNEE_L", "KNEE_R"):
     o = bpy.data.objects[k]; result[k.lower()] = o

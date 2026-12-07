@@ -77,7 +77,8 @@ func _ready() -> void:
 	var c1 = _real(Color(T.c1)); var c2 = _real(Color(T.c2))
 	var kk = float((p.num * 13 + p.team * 7) % 7) / 6.0
 	var skin = Vector3(1.0, 0.97, 0.95).lerp(Vector3(0.9, 0.84, 0.8), kk * 0.6)
-	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.darkened(0.4), "skin": skin}
+	var colors = {"jersey": c1.darkened(0.2) if p.is_goalie else c1, "shorts": Color("#14161c"), "socks": c1, "glove": c1.darkened(0.4), "skin": skin,
+		"wheel": Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)}
 	var variant = (p.num * 7 + p.team * 5 + p.name.length())
 	var av = Avatar.create_mh(self, variant, colors) if USE_MH else Avatar.create(self, variant % 2, colors)
 	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
@@ -265,7 +266,7 @@ func _build_gear(T, M) -> void:
 	fg.add_child(n2)
 	# Rollschuhe: Blender-Modell (Lederschuh mit Schnürung und Polsterkragen, Alu-Platte, 2 Achsen, 4 Rollen, Stopper) – lokal +Z = vorn
 	var wheel_col: Color = Color("#f2d16b") if T.c2 == "#ffffff" else Color(T.c2)
-	for i in 2:
+	for i in (0 if USE_MH else 2):          # MakeHuman-Figuren tragen die Rollschuhe als Teil des Modells
 		var g: Node3D = gear("skate"); add_child(g)
 		_recolor(g, {"TEAM": Color(T.c1), "WHEEL": wheel_col, "CUSHION": Color(T.c1).lightened(0.1)})
 		skates.append(g)
@@ -575,8 +576,9 @@ func update_pose(dt: float, now: float) -> void:
 		var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
 		var snap = A * 0.5 if (not p.is_goalie and phase > 0.48 and phase < 0.66) else 0.0
 		aim_bone(legs[i][2], dir_w(0.8, -0.55 - snap, s * 0.3 if p.is_goalie else s * 0.12))
-		skates[i].position = w2l(f[0], f[1] - 0.17, f[2])
-		skates[i].rotation = Vector3(0, s * (0.3 + 0.4 * bf) if p.is_goalie else s * 0.15 * A, 0)
+		if i < skates.size():
+			skates[i].position = w2l(f[0], f[1] - 0.17, f[2])
+			skates[i].rotation = Vector3(0, s * (0.3 + 0.4 * bf) if p.is_goalie else s * 0.15 * A, 0)
 
 		if p.is_goalie:
 			var kl = to_local(knee)
