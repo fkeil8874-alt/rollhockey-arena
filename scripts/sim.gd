@@ -39,6 +39,7 @@ class P:
 	var react := 7.0
 	var ty := 10.0
 	var look := false
+	var watch := false        # Abwehr ohne Ball: Blick zum Ball, auch wenn man rückwärts/seitlich fährt
 	var effort := 0.0
 	var brake := 0.0
 	var lat_a := 0.0
@@ -898,7 +899,7 @@ func ai_carry(p, dt: float) -> void:
 
 func ai_field(p, dt: float) -> void:
 	var t = p.team; var dir = team_dir(t); var o = ball.owner
-	p.tackling = false; p.look = false
+	p.tackling = false; p.look = false; p.watch = false
 	if p.bite_t > 0: p.bite_t -= dt; skate_to(p, 0, 0, dt, p.max_s); return
 	if o == p: ai_carry(p, dt); return
 	var tx; var ty; var sp = p.max_s
@@ -929,6 +930,7 @@ func ai_field(p, dt: float) -> void:
 		else:
 			if tg != null:
 				tx = tg[0]; ty = tg[1]
+				if o != null and hyp(p.x - o.x, p.y - o.y) < 9: p.watch = true
 				if B.hurry and (p.x - tg[0]) * dir > 1.5 and p.stamina > 0.25: p.sprinting = true; sp *= 1.18
 				if hyp(p.x - tx, p.y - ty) < 1.2: p.look = true
 			else:
@@ -946,6 +948,13 @@ func ai_field(p, dt: float) -> void:
 	if p.look:
 		var dx = ball.x - p.x; var dy = ball.y - p.y; var l = hyp(dx, dy)
 		if l > 0.01 and l < 4: p.fx = dx / l; p.fy = dy / l
+	elif p.watch:
+		# Markieren: Gesicht zum Ball, sanft drehen
+		var dx = ball.x - p.x; var dy = ball.y - p.y; var l = hyp(dx, dy)
+		if l > 0.01:
+			var k = min(1.0, dt * 5.0)
+			p.fx += (dx / l - p.fx) * k; p.fy += (dy / l - p.fy) * k
+			var fl = max(hyp(p.fx, p.fy), 0.001); p.fx /= fl; p.fy /= fl
 
 func ai_goalie(p, dt: float) -> void:
 	var dir = team_dir(p.team); var g = own_goal_x(p.team); var base_x = g + dir * 0.8
@@ -1830,7 +1839,7 @@ func update(dt: float) -> void:
 		elif p.is_goalie: ai_goalie(p, dt)
 		else: ai_field(p, dt)
 		if p == fh_taker and ball.owner == p: p.vx = 0; p.vy = 0; p.effort = 0
-		if not p.is_goalie and not me and not p.look and not (p.spin_t > 0) and not (p.tk >= 0):
+		if not p.is_goalie and not me and not p.look and not p.watch and not (p.spin_t > 0) and not (p.tk >= 0):
 			var sp = hyp(p.vx, p.vy)
 			if sp > 0.6:
 				p.fx += (p.vx / sp - p.fx) * min(1.0, dt * 10); p.fy += (p.vy / sp - p.fy) * min(1.0, dt * 10)

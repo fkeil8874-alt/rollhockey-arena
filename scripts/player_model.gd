@@ -80,6 +80,13 @@ var feint_t := 0.0          # Körpertäuschung (mit/ohne Ball): erst Gewicht zu
 var feint_side := 1.0
 var last_lat := 0.0
 var def_k := 0.0
+var back_k := 0.0         # rückwärts fahren (Verteidiger vor dem Angreifer)
+var cont_k := 0.0         # Abwehr mit Körperkontakt: freie Hand am Rücken/an der Hüfte des Ballführers
+var cont_hp := Vector3.ZERO
+var mark_k := 0.0         # Abwehr ohne Ball: Schläger einhändig flach in der Passlinie
+var rec_k := 0.0          # Annahme: Schläger senkrecht zum Ball
+var give_t := 0.0         # Annahme: kleines Nachgeben nach dem Ballkontakt
+var had_ball := false
 var relax := 0.0            # 1 = locker/aufrecht gleiten (ohne Ball, wenig Einsatz)            # Abwehrhaltung gegen den Ballführer
 const TOE_SIGN := 1.0       # Vorzeichen der V-Stellung (falls die Füße nach innen zeigen: -1)
 var F = Vector3.RIGHT
@@ -554,10 +561,14 @@ func update_pose(dt: float, now: float) -> void:
 	var fk = sin((1 - p.fake_t / 0.42) * PI) if p.fake_t > 0 else 0.0
 	# KI holt vor dem Schuss aus (sim: p.wind) – gleiche Ausholbewegung wie beim eigenen Aufladen
 	var wind_on = p.wind != null and ball.owner == p
-	var ctype = p.wind.type if wind_on else sim.charge_type
+	# Direktabnahme (Text 252 Exercicis: Körperposition entscheidend): ausholen, bevor der Ball da ist
+	var ot_on = p.ot != null and ball.owner != p
+	if ot_on: wind_on = true
+	var ctype = (p.ot.type if ot_on else p.wind.type) if wind_on else sim.charge_type
 	var ctrl_charge = (p == sim.controlled and sim.charging and ball.owner == p) or fk > 0.05 or wind_on
 	var cw = fk * 0.85 if fk > 0.05 else (min(1.0, sim.charge_t / sim.CHARGE_T[sim.charge_type]) if (ctrl_charge and not wind_on) else 0.0)
-	if wind_on: cw = clamp(p.wind.t / max(0.01, p.wind.dur), 0.0, 1.0) * (1.0 if ctype == "slap" else 0.8)
+	if wind_on and not ot_on: cw = clamp(p.wind.t / max(0.01, p.wind.dur), 0.0, 1.0) * (1.0 if ctype == "slap" else 0.8)
+	if ot_on: cw = clamp((1.4 - p.ot.t) / 0.35, 0.0, 1.0) * (0.75 if ctype == "slap" else 0.65)
 	if p.swing_count != last_swing:
 		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type; swing_side = -1.0 if p.carry < -0.15 else 1.0
 	var stopping = not p.is_goalie and p.brake > 0.45 and sp > 2.2
@@ -622,6 +633,33 @@ func update_pose(dt: float, now: float) -> void:
 		if bo != null and bo.team != p.team and sim.hyp(bo.x - p.x, bo.y - p.y) < 4.5: def_t = 1.0
 		def_k += (def_t - def_k) * min(1.0, dt * 5)
 		hr -= 0.07 * def_k; lean += 0.08 * def_k
+		# Rückwärts: Blick zum Ball/Gegner, Bewegung nach hinten -> symmetrischer Abdruck (Acht), Knie tief, Rumpf aufrechter
+		var vdot = p.vx * F.x + p.vy * F.z
+		back_k += ((1.0 if (vdot < -0.6 and sp > 1.0) else 0.0) - back_k) * min(1.0, dt * 6)
+		hr -= 0.04 * back_k; lean = L3(lean, 0.55, back_k * 0.6)
+		# Körperkontakt-Abwehr (OK Academy, Eloi Mitjans): Ballführer schirmt mit dem Rücken ab -> freie Hand an Rücken/Hüfte,
+		# Schläger einhändig tief zum Ball
+		var ct = 0.0
+		if bo != null and bo.team != p.team:
+			var ox = bo.x - p.x; var oy = bo.y - p.y; var od = sim.hyp(ox, oy)
+			if od < 1.45 and od > 0.2:
+				var away = (bo.fx * -ox + bo.fy * -oy) / od     # schaut der Ballführer von mir weg?
+				if away < 0.2:
+					ct = 1.0
+					var lx = ox * F.x + oy * F.z; var lz = ox * R.x + oy * R.z
+					cont_hp = Vector3(clamp(lx - 0.18, 0.15, 0.7), 0.9 * hip_scale, clamp(lz, -0.5, 0.5))
+		cont_k += (ct - cont_k) * min(1.0, dt * 7)
+		# Abwehr ohne Ball: Gegner hat den Ball, ich bin nicht direkt am Mann -> Schläger einhändig flach in die Passlinie
+		var mk = 1.0 if (bo != null and bo.team != p.team and def_k < 0.3 and cont_k < 0.3) else 0.0
+		mark_k += (mk - mark_k) * min(1.0, dt * 3)
+		if mark_k > 0.5: hr -= 0.03 * mark_k
+		# Annahme: Pass kommt -> Schläger senkrecht aufsetzen, Rumpf leicht gebeugt, nah zum Ball
+		var rt2 = 1.0 if (ball.owner == null and ball.pass_target == p and sim.hyp(ball.x - p.x, ball.y - p.y) < 5.0) else 0.0
+		rec_k += (rt2 - rec_k) * min(1.0, dt * 8)
+		if ball.owner == p and not had_ball and rec_k > 0.2: give_t = 0.2
+		had_ball = ball.owner == p
+		give_t = max(0.0, give_t - dt)
+		lean += 0.12 * start_k      # Antritt: Gewicht deutlich vor
 		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
 		lean += 0.22 * tk_e; hr -= 0.07 * tk_e
 		hip_y = 0.17 + hr * (len.leg1 + len.leg2) + hip_off
@@ -646,6 +684,10 @@ func update_pose(dt: float, now: float) -> void:
 				fz = L3(fz, -s * 0.22, sin(u * PI * 0.5) * turn * 0.85); fx = L3(fx, -0.05, turn * 0.5)
 			# Seitbremsung (Lehrunterlage): Schuhe parallel, 10–15 cm auseinander, alle acht Rollen am Boden
 			fx = L3(fx, 0.12 if s < 0 else -0.1, stop); fz = L3(fz, s * 0.17, stop); fy *= 1.0 - stop
+			if back_k > 0.01:
+				# Rückwärts (Coimbra-Lehrunterlage): beide Füße gleichzeitig nach außen und zurück, Acht, knapp über Schulterbreite
+				var bph = sin(ph)
+				fx = L3(fx, -0.04 + 0.07 * cos(ph), back_k); fz = L3(fz, s * (0.2 + 0.13 * max(0.0, bph)), back_k); fy *= 1.0 - back_k
 			var st = max(cw, swing)
 			if st > 0:
 				fx = L3(fx, 0.32 if s < 0 else -0.22, st); fz = L3(fz, -0.28 if s < 0 else 0.3, st); fy *= 1 - st
@@ -786,10 +828,23 @@ func update_pose(dt: float, now: float) -> void:
 	var tx; var ty; var tz; var bx; var by; var bz; var one_hand = false
 	if not p.is_goalie:
 		one_hand = ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and kk > 0.55 and bd > 4
+		if ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and (cont_k > 0.4 or mark_k > 0.6): one_hand = true
 		# Hände vor dem Körper auf Hüfthöhe, Schläger lang nach vorn (Videoanalyse Lloret/OK Liga)
 		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.12; by = 0.02; bz = 0.3
 		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 1.02 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
 		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
+		if one_hand and mark_k > 0.5:
+			# Passlinie zustellen: Arm locker vor, Kelle flach weit vorn am Boden Richtung Ball
+			var bl2 = clamp(wrap_pi(atan2(-(ball.y - p.y), ball.x - p.x) - yaw), -0.7, 0.7)
+			tx = sh_x * 0.6; ty = hip_y - 0.02; tz = -0.22; bx = 1.15 * cos(bl2); bz = -1.15 * sin(bl2) * h
+		if one_hand and cont_k > 0.4:
+			# einhändig tief zum Ball stochern
+			var blx = (ball.x - p.x) * F.x + (ball.y - p.y) * F.z; var blz = (ball.x - p.x) * R.x + (ball.y - p.y) * R.z
+			tx = sh_x + 0.25; ty = hip_y + 0.05; tz = 0.05 * h; bx = clamp(blx, 0.6, 1.3); bz = clamp(blz, -0.5, 0.6) * h
+		if rec_k > 0.05 and ball.owner != p and not ctrl_charge:
+			# Annahme: Schläger senkrecht aufgesetzt, beide Hände, Kelle zum ankommenden Ball
+			tx = L3(tx, sh_x + 0.12, rec_k); ty = L3(ty, hip_y + 0.32, rec_k); tz = L3(tz, -0.05, rec_k); bx = L3(bx, 0.85, rec_k); bz = L3(bz, 0.18, rec_k)
+		if give_t > 0: bx -= 0.2 * sin(give_t / 0.2 * PI)
 		if def_k > 0.05 and ball.owner != p:
 			one_hand = false
 			bx = L3(bx, 1.28, def_k); by = L3(by, 0.0, def_k); bz = L3(bz, 0.08, def_k)
@@ -862,6 +917,9 @@ func update_pose(dt: float, now: float) -> void:
 		var hp = top if is_top else low
 		if one_hand and not is_top:
 			var sw = sin(ph + PI) * 0.35 * A; hp = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
+			if cont_k > 0.3:
+				var ch = Vector3(cont_hp.x, cont_hp.y, cont_hp.z)
+				hp = hp.lerp(ch, cont_k)
 		if cel > 0.3 and not is_top: hp = Vector3(L3(hp.x, sh_x + 0.1, cel), L3(hp.y, sh_y + 0.7, cel), L3(hp.z, s * 0.35, cel))
 		if p.is_goalie and i == 0:
 			# Fanghand offen neben dem Körper, Handfläche zum Schützen; bei der Pantalla hoch (obere Ecke)
