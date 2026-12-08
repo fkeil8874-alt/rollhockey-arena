@@ -9,10 +9,10 @@ const GS = preload("res://scripts/gear_shaders.gd")
 const Avatar = preload("res://scripts/avatar.gd")
 const Stick = preload("res://scripts/stick.gd")
 const FINGERS = ["Index", "Middle", "Ring", "Pinky"]
-const BN = ["Hips","Spine","Spine1","Spine2","Neck","Head","LeftArm","LeftForeArm","LeftHand","RightArm","RightForeArm","RightHand","LeftUpLeg","LeftLeg","LeftFoot","LeftToeBase","RightUpLeg","RightLeg","RightFoot","RightToeBase"]
+const BN = ["Hips","Spine","Spine1","Spine2","Neck","Head","LeftArm","LeftForeArm","LeftHand","RightArm","RightForeArm","RightHand","LeftUpLeg","LeftLeg","LeftFoot","LeftToeBase","RightUpLeg","RightLeg","RightFoot","RightToeBase","LeftShoulder","RightShoulder"]
 const CHILD = {"LeftHand": "LeftHandMiddle1", "RightHand": "RightHandMiddle1", "Spine": "Spine1", "Spine1": "Spine2", "Spine2": "Neck", "Neck": "Head",
 	"LeftArm": "LeftForeArm", "LeftForeArm": "LeftHand", "RightArm": "RightForeArm", "RightForeArm": "RightHand",
-	"LeftUpLeg": "LeftLeg", "LeftLeg": "LeftFoot", "LeftFoot": "LeftToeBase", "RightUpLeg": "RightLeg", "RightLeg": "RightFoot", "RightFoot": "RightToeBase"}
+	"LeftUpLeg": "LeftLeg", "LeftLeg": "LeftFoot", "LeftFoot": "LeftToeBase", "RightUpLeg": "RightLeg", "RightLeg": "RightFoot", "RightFoot": "RightToeBase", "LeftShoulder": "LeftArm", "RightShoulder": "RightArm"}
 
 static var mats := {}
 static var USE_MH := true   # neue MakeHuman-Spieler (false = alte Rocketbox-Figuren)      # Material-Cache je Team
@@ -84,6 +84,7 @@ var back_k := 0.0         # rückwärts fahren (Verteidiger vor dem Angreifer)
 var cont_k := 0.0         # Abwehr mit Körperkontakt: freie Hand am Rücken/an der Hüfte des Ballführers
 var cont_hp := Vector3.ZERO
 var mark_k := 0.0         # Abwehr ohne Ball: Schläger einhändig flach in der Passlinie
+var shield_k := 0.0       # Ballschutz: Gegner dicht am Ballführer -> breit, tief, Rumpf vor
 var rec_k := 0.0          # Annahme: Schläger senkrecht zum Ball
 var give_t := 0.0         # Annahme: kleines Nachgeben nach dem Ballkontakt
 var had_ball := false
@@ -626,6 +627,9 @@ func update_pose(dt: float, now: float) -> void:
 		lean = 0.68 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
 		if ctrl_charge and ctype == "slap": lean += 0.42 * clamp((cw - 0.3) / 0.7, 0.0, 1.0)      # tief über den Ball beim Ausholen
+		# Schlenzer (Lehrvideo Escuela de Hockey Patín, „chafado“): Oberkörper fast waagerecht, sehr breiter Stand, Kelle am Boden hinten
+		if ctrl_charge and ctype == "wrist": lean += 0.38 * cw; hr -= 0.05 * cw
+		if swing > 0 and swing_type == "wrist": lean += 0.2 * swing
 		lean = min(lean, 1.3)
 		# Abwehr gegen den Ballführer: tiefer, Gewicht vorn, Schläger flach am Boden vor dem Gegner
 		var bo = sim.ball.owner
@@ -660,6 +664,13 @@ func update_pose(dt: float, now: float) -> void:
 		had_ball = ball.owner == p
 		give_t = max(0.0, give_t - dt)
 		lean += 0.12 * start_k      # Antritt: Gewicht deutlich vor
+		# Ballschutz (Coimbra-Lehrunterlage, Zbjd-tp1Ct8): Rumpf vor, Schuhe weit auseinander, Ball am äußeren Schuh
+		var sh_t = 0.0
+		if ball.owner == p:
+			for o in sim.players:
+				if o.team != p.team and not o.is_goalie and sim.hyp(o.x - p.x, o.y - p.y) < 1.7: sh_t = 1.0
+		shield_k += (sh_t - shield_k) * min(1.0, dt * 6)
+		hr -= 0.05 * shield_k; lean += 0.1 * shield_k
 		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
 		lean += 0.22 * tk_e; hr -= 0.07 * tk_e
 		hip_y = 0.17 + hr * (len.leg1 + len.leg2) + hip_off
@@ -682,6 +693,12 @@ func update_pose(dt: float, now: float) -> void:
 				# inneres Bein: zweiter Abdruck unter dem Körper hindurch nach außen
 				var u = phase / 0.62
 				fz = L3(fz, -s * 0.22, sin(u * PI * 0.5) * turn * 0.85); fx = L3(fx, -0.05, turn * 0.5)
+			# Kurve (Profi-1v1 pjciMr3rMCo): beim Gleiten durch die Kurve liegt das Gewicht ganz auf dem äußeren Rollschuh,
+			# der innere hebt leicht ab und zeigt in die Kurve
+			if turn > 0.3 and sign(p.lat_a) == s and A < 0.45:
+				var lf = (turn - 0.3) / 0.7 * (1.0 - A / 0.45)
+				fy += 0.07 * lf; fx += 0.08 * lf; fz = L3(fz, s * 0.12, lf)
+			if shield_k > 0.01: fz += s * 0.12 * shield_k; fx += (0.08 if s * float(p.hand) < 0 else -0.06) * shield_k
 			# Seitbremsung (Lehrunterlage): Schuhe parallel, 10–15 cm auseinander, alle acht Rollen am Boden
 			fx = L3(fx, 0.12 if s < 0 else -0.1, stop); fz = L3(fz, s * 0.17, stop); fy *= 1.0 - stop
 			if back_k > 0.01:
@@ -690,7 +707,8 @@ func update_pose(dt: float, now: float) -> void:
 				fx = L3(fx, -0.04 + 0.07 * cos(ph), back_k); fz = L3(fz, s * (0.2 + 0.13 * max(0.0, bph)), back_k); fy *= 1.0 - back_k
 			var st = max(cw, swing)
 			if st > 0:
-				fx = L3(fx, 0.32 if s < 0 else -0.22, st); fz = L3(fz, -0.28 if s < 0 else 0.3, st); fy *= 1 - st
+				var wide = 1.25 if (ctype == "wrist" or swing_type == "wrist") else 1.0
+				fx = L3(fx, (0.32 if s < 0 else -0.22) * wide, st); fz = L3(fz, (-0.28 if s < 0 else 0.3) * wide, st); fy *= 1 - st
 			# Gleiten (Videoanalyse): ~90 % Gewicht auf dem vorderen Bein, das andere locker leicht dahinter
 			if glide_k > 0.01:
 				var lead = 1.0 if (s > 0) == (p.num % 2 == 0) else -1.0
@@ -830,8 +848,8 @@ func update_pose(dt: float, now: float) -> void:
 		one_hand = ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and kk > 0.55 and bd > 4
 		if ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and (cont_k > 0.4 or mark_k > 0.6): one_hand = true
 		# Hände vor dem Körper auf Hüfthöhe, Schläger lang nach vorn (Videoanalyse Lloret/OK Liga)
-		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.12; by = 0.02; bz = 0.3
-		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 1.02 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
+		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.05; by = 0.02; bz = 0.3
+		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.97 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
 		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
 		if one_hand and mark_k > 0.5:
 			# Passlinie zustellen: Arm locker vor, Kelle flach weit vorn am Boden Richtung Ball
@@ -850,7 +868,11 @@ func update_pose(dt: float, now: float) -> void:
 			bx = L3(bx, 1.28, def_k); by = L3(by, 0.0, def_k); bz = L3(bz, 0.08, def_k)
 			tx = L3(tx, sh_x + 0.1, def_k); ty = L3(ty, hip_y + 0.08, def_k); tz = L3(tz, -0.08, def_k)
 		if ctrl_charge and ctype == "wrist" and not (fk > 0.05):
-			bx = L3(bx, -0.42, cw); bz = L3(bz, ws * 0.5, cw); tx = L3(tx, sh_x + 0.02, cw); ty = L3(ty, hip_y + 0.32, cw); tz = L3(tz, ws * 0.05, cw)
+			# Chafado: Kelle bleibt am Boden und startet hinter dem hinteren Rollschuh, Hände tief auf Kniehöhe
+			bx = L3(bx, -0.5, cw); by = 0.02; bz = L3(bz, ws * 0.42, cw); tx = L3(tx, sh_x + 0.12, cw); ty = L3(ty, hip_y - 0.05, cw); tz = L3(tz, ws * 0.2, cw)
+		elif ctrl_charge and ctype == "pass" and not (fk > 0.05):
+			# Pass (geschleift): kurzes Ausholen flach am Boden neben den hinteren Rollschuh
+			bx = L3(bx, 0.15, cw); by = 0.02; bz = L3(bz, ws * 0.55, cw); tx = L3(tx, sh_x + 0.2, cw); ty = L3(ty, hip_y + 0.05, cw); tz = L3(tz, ws * 0.12, cw)
 		elif ctrl_charge:
 			var wr = min(1.0, cw / 0.3); var sl2 = clamp((cw - 0.3) / 0.7, 0.0, 1.0)
 			bx = L3(bx, -0.38, wr); bz = L3(bz, ws * 0.45, wr); tx = L3(tx, sh_x + 0.05, wr); ty = L3(ty, hip_y + 0.32, wr); tz = L3(tz, ws * 0.02, wr)
@@ -866,7 +888,11 @@ func update_pose(dt: float, now: float) -> void:
 				bx = L3(bx, 1.12, f); by = L3(by, 0.22, f); bz = L3(bz, -ws * 0.1, f)
 			else:
 				# Schuss: Durchschwung hoch – Handgelenkschuss bis Schulterhöhe, Schlagschuss darüber
-				bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y) if slap else min(1.1, sh_y - 0.2), f); bz = L3(bz, -ws * (0.35 if slap else 0.22), f)
+				if slap: bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y), f); bz = L3(bz, -ws * 0.35, f)
+				else:
+					# Chafado: der Schläger folgt dem Ball bis zur vollen Streckung, Handgelenk-Schnapp hebt die Kelle nur auf Kniehöhe
+					var f2 = clamp((f - 0.45) / 0.55, 0.0, 1.0)
+					bx = L3(bx, 1.35, f); by = L3(0.02, 0.5, f2); bz = L3(bz, -ws * 0.25, f); tx = L3(tx, sh_x + 0.3, f); ty = L3(ty, hip_y + 0.1, f)
 		if p.tk >= 0:
 			var u = min(1.0, p.tk / sim.TK[p.tk_kind].dur)
 			if p.tk_kind == "poke":
@@ -909,12 +935,31 @@ func update_pose(dt: float, now: float) -> void:
 	stick_mi.transform = Transform3D(bas, w2l(heel.x, heel.y, heel.z))
 	var tl = stick_top
 	var TT = heel + e1 * tl.x + e2 * tl.y
-	var top = TT - sdir * 0.05; var low = TT - sdir * 0.27
+	# Griff (Lehrvideo „agarre con los dedos bien cerrados“): obere Hand umschließt das Schlägerende, untere Hand gut
+	# ein Drittel tiefer; beim Schlenzer und bei der Annahme rutscht die untere Hand weiter nach unten
+	var low_d = 0.29 + 0.14 * (cw if ctype == "wrist" else 0.0) + 0.06 * rec_k
+	if p.is_goalie: low_d = 0.27
+	var top = TT - sdir * 0.04; var low = TT - sdir * low_d
 	var arms = [["LeftArm", "LeftForeArm", "LeftHand"], ["RightArm", "RightForeArm", "RightHand"]]
 	for i in 2:
 		var s = -1.0 if i == 0 else 1.0
 		var is_top = ((i == 0) if h == 1 else (i == 1)) if not p.is_goalie else (i == 1)
 		var hp = top if is_top else low
+		var arm_shoulder = ["LeftShoulder", "RightShoulder"][i]
+		if not p.is_goalie and cel < 0.3:
+			# Schulter (Schlüsselbein) zieht zur Hand vor und nach unten, wie bei echten Spielern, die mit gebeugtem Rumpf
+			# den Schläger tief greifen
+			var sw_ = _bone_world(arm_shoulder); var aw_ = _bone_world(arms[i][0])
+			var want = l2w(hp.x, hp.y, hp.z)
+			var dist_ = (want - aw_).length(); var reach_ = len.arm1 + len.arm2
+			var kp = clamp((dist_ - reach_ * 0.8) / (reach_ * 0.5), 0.0, 1.0) * 0.3
+			if kp > 0.0: aim_bone(arm_shoulder, ((aw_ - sw_).normalized() * (1.0 - kp) + (want - sw_).normalized() * kp).normalized())
+			if not is_top and not one_hand:
+				# untere Hand rutscht am Schaft nach oben, bis sie greifbar ist (statt in der Luft zu hängen)
+				var aw2 = _bone_world(arms[i][0]); var d_ = low_d
+				while d_ > 0.25 and (l2w(TT.x - sdir.x * d_, TT.y - sdir.y * d_, TT.z - sdir.z * d_) - aw2).length() > reach_ + 0.07:
+					d_ -= 0.02
+				hp = TT - sdir * d_
 		if one_hand and not is_top:
 			var sw = sin(ph + PI) * 0.35 * A; hp = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
 			if cont_k > 0.3:
