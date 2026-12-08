@@ -160,7 +160,8 @@ func ref(kind: String, d := {}) -> void:
 	d["kind"] = kind
 	event.emit("ref", d)
 static func hyp(a: float, b: float) -> float: return sqrt(a * a + b * b)
-static func now_s() -> float: return Time.get_ticks_msec() / 1000.0
+static var clock := 0.0          # Spielzeit statt Wanduhr: Ablauf hängt nicht von der Bildrate ab (gleicher Startwert -> gleiches Spiel)
+static func now_s() -> float: return clock
 
 func emit_popup(x: float, y: float, text: String, col: String) -> void:
 	event.emit("popup", {"x": x, "y": y, "text": text, "col": col})
@@ -1671,6 +1672,7 @@ func do_sub(o, e) -> void:
 
 # ---------- Hauptschleife ----------
 func update(dt: float) -> void:
+	clock += dt
 	if state == "kickoff":
 		state_t -= dt
 		if ball.owner != null: place_owned()

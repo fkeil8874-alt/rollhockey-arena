@@ -42,6 +42,7 @@ var up_s := Vector3.UP
 var head_up_l := Vector3.UP
 var head_lat_l := Vector3.RIGHT
 var hips_m := Vector3.ZERO
+var hip_scale := 1.0
 var pads = []
 var trapper: Node3D
 var face = []             # Meshes mit Mund-Blendshapes
@@ -111,6 +112,7 @@ func _ready() -> void:
 	scl = 0.96 + float((p.num * 37 + p.team * 11) % 9) / 100.0
 	model.scale = Vector3.ONE * scl
 	for k in len: len[k] *= scl
+	hip_scale = clamp((hips_m.y * scl + 0.09) / 1.02, 0.9, 1.3)
 	_build_gear(T, M)
 	ph = randf() * 6.0
 
@@ -555,7 +557,7 @@ func update_pose(dt: float, now: float) -> void:
 		var has_ball = 1.0 if ball.owner == p else 0.0
 		var relax_t = clamp(1.0 - eff * 1.7, 0.0, 1.0) * (1.0 - has_ball) * (1.0 - def_k)
 		relax += (relax_t - relax) * min(1.0, dt * 2.5)
-		hip_y = 0.79 + 0.06 * relax - 0.05 * kk * (1.0 - relax) - 0.05 * eff - 0.035 * has_ball - 0.05 * stop - 0.04 * cw
+		hip_y = 0.82 + 0.05 * relax - 0.05 * kk * (1.0 - relax) - 0.05 * eff - 0.035 * has_ball - 0.05 * stop - 0.04 * cw
 		lean = 0.9 + 0.12 * kk + 0.07 * eff + 0.07 * has_ball - 0.3 * relax + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
 		lean = min(lean, 1.1)
@@ -573,10 +575,10 @@ func update_pose(dt: float, now: float) -> void:
 			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
 			var spread = 0.4 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
 			if phase < 0.62:
-				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.13 + spread * u * A); fy = 0.0
+				var u = phase / 0.62; fx = L3(0.12, -0.22, u) * A; fz = s * (0.15 + spread * u * A); fy = 0.0
 			else:
 				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
-				fx = L3(-0.3, 0.12, e) * A; fz = s * (0.13 + spread * (1 - e) * A); fy = sin(u * PI) * (0.07 + 0.08 * start_k) * A
+				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.15 + spread * (1 - e) * A); fy = sin(u * PI) * (0.035 + 0.045 * start_k) * A      # Rückholen flach über dem Boden
 			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
 			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
 				# äußeres Bein: über und vor den inneren Schuh setzen
@@ -598,6 +600,9 @@ func update_pose(dt: float, now: float) -> void:
 			feet[i] = fs[i].duplicate()
 		# Federn im Schrittrhythmus: beim Aufsetzen einsinken, beim Abdruck strecken (Knie nie starr)
 		hip_y -= 0.045 * A * abs(sin(ph)) - 0.012 * A
+		# Höhen oben wurden für die alte, kleinere Figur abgestimmt (Hüfte im Stand ~1,02 m); die MakeHuman-Spieler
+		# sind größer (~1,24 m) -> sonst hocken sie viel zu tief, wie im Sitzen. Auf die eigene Beinlänge umrechnen.
+		hip_y *= hip_scale
 		lean += 0.05 * A * abs(cos(ph))
 	else:
 		# Rollhockey-Torwart (Grundpositionen: Hocke, Knie am Boden, Pantalla – Trainer-Referenzrahmen IPDJ):
@@ -680,14 +685,14 @@ func update_pose(dt: float, now: float) -> void:
 		var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
 		var snap = A * 0.5 if (not p.is_goalie and phase > 0.48 and phase < 0.66) else 0.0
 		# Fußrichtung (Modell-Raum, + = links): leichte V-Stellung, beim Antritt weiter offen, beim Seitbremsen quer
-		var toe_out = (0.18 + 0.5 * bf * (1.0 - abs(pant))) if p.is_goalie else (0.12 + 0.5 * start_k)
+		var toe_out = (0.18 + 0.5 * bf * (1.0 - abs(pant))) if p.is_goalie else (0.2 + 0.35 * start_k)
 		var heading = -s * toe_out * TOE_SIGN + 0.42 * stop * stop_side
 		var push = 1.0 if (not p.is_goalie and phase < 0.62) else 0.0
-		var f_pitch = 0.5 * start_k + 0.6 * snap
+		var f_pitch = 0.16 * start_k + 0.22 * snap      # Ferse hebt sich nur leicht (vorher kippte der Rollschuh auf die Spitze)
 		var f_roll = -s * 0.16 * A * push + roll * 0.85 + (stop * stop_side * 0.25)
 		if p.is_goalie: f_roll = PANT_FOOT_ROLL * pant + s * 0.12 * (1.0 - abs(pant))
 		# Knie zeigt über die Fußspitze (Schulter-Knie-Zehe auf einer Linie)
-		var hw = Vector3(sin(heading), 0, cos(heading))      # Modell-Raum
+		var hw = Vector3(sin(heading) - s * 0.1, 0, cos(heading)).normalized()      # Modell-Raum; Knie leicht nach außen statt X-Beine
 		var pole = (global_transform.basis * (model.transform.basis * hw)).normalized()
 		if p.is_goalie:
 			var pk2 = abs(pant); var kn2 = bf * (1.0 - pk2)

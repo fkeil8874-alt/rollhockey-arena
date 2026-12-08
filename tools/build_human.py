@@ -365,8 +365,9 @@ for side in ("Left", "Right"):
     M = Matrix.Translation(fh) @ Matrix.Rotation(-yaw, 4, "Z") @ Matrix.Rotation(tilt, 4, "X") @ Matrix.Translation((0, 0, -0.17))
     me.transform(M)
     sko.name = "SKATE_" + side[0]; me.name = sko.name
-    for gname, wfn in ((("mixamorig:" + side + "Foot"), lambda z: 1.0 - max(0.0, min(1.0, (z - 0.19) / 0.07)) * 0.65),
-                       (("mixamorig:" + side + "Leg"), lambda z: max(0.0, min(1.0, (z - 0.19) / 0.07)) * 0.65)):
+    # Schaft steif wie echtes Leder: nur der oberste Rand folgt ein wenig dem Schienbein (sonst verzieht sich der Stiefel wie Gummi)
+    for gname, wfn in ((("mixamorig:" + side + "Foot"), lambda z: 1.0 - max(0.0, min(1.0, (z - 0.24) / 0.05)) * 0.3),
+                       (("mixamorig:" + side + "Leg"), lambda z: max(0.0, min(1.0, (z - 0.24) / 0.05)) * 0.3)):
         vg = sko.vertex_groups.new(name=gname)
         for i, z in enumerate(zloc):
             w = wfn(z)

@@ -20,6 +20,12 @@ func _shot(p, side_ang: float, dist: float, h: float):
 	main.set_process(true)
 func _process(_dt):
 	f += 1
+	# Ohne GPU (Cloud): nur rund um die Aufnahmen zeichnen
+	if OS.get_cmdline_user_args().has("--sparse"):
+		var near := false
+		for k in [150, 185, 230, 300, 360, 425, 470, 520]:
+			if f >= k - 2 and f <= k + 3: near = true
+		RenderingServer.render_loop_enabled = near or f < 5
 	if f == 10: main.ui._start()
 	var times = {150: [PI / 2, 2.0, 0.55], 185: [0.4, 2.4, 0.8], 230: [0.35, 2.2, 0.6], 300: [PI / 2, 2.4, 0.7], 360: [PI * 0.75, 2.2, 0.6], 425: [-PI / 2, 2.2, 0.7], 470: [0.0, 2.6, 0.9], 520: [0.0, 2.6, 0.9]}
 	if times.has(f):
