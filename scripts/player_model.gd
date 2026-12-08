@@ -682,12 +682,12 @@ func update_pose(dt: float, now: float) -> void:
 			var s = -1.0 if i == 0 else 1.0
 			var fx: float; var fy: float; var fz: float
 			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
-			var spread = 0.52 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
+			var spread = 0.6 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
 			if phase < 0.62:
-				var u = phase / 0.62; fx = L3(0.12, -0.22, u) * A; fz = s * (0.19 + spread * u * A); fy = 0.0
+				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.19 + spread * u * A); fy = 0.0
 			else:
 				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
-				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.19 + spread * (1 - e) * A); fy = sin(u * PI) * (0.035 + 0.045 * start_k) * A      # Rückholen flach über dem Boden
+				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.19 + spread * (1 - e) * A); fy = sin(u * PI) * (0.06 + 0.04 * start_k) * A      # Rückholen: Fuß kommt angehoben unter den Körper zurück (Knie beugt)
 			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
 			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
 				# äußeres Bein: über und vor den inneren Schuh setzen
@@ -724,7 +724,7 @@ func update_pose(dt: float, now: float) -> void:
 			for j in 3: fs[i][j] += (feet[i][j] - fs[i][j]) * kf
 			feet[i] = fs[i].duplicate()
 		# Federn im Schrittrhythmus: beim Aufsetzen einsinken, beim Abdruck strecken (Knie nie starr)
-		hip_y -= 0.045 * A * abs(sin(ph)) - 0.012 * A
+		hip_y -= 0.065 * A * abs(sin(ph)) - 0.015 * A
 		# Höhen oben wurden für die alte, kleinere Figur abgestimmt (Hüfte im Stand ~1,02 m); die MakeHuman-Spieler
 		# sind größer (~1,24 m) -> sonst hocken sie viel zu tief, wie im Sitzen. Auf die eigene Beinlänge umrechnen.
 		lean += 0.05 * A * abs(cos(ph))
@@ -774,9 +774,13 @@ func update_pose(dt: float, now: float) -> void:
 	if p.is_goalie: shift_z = -pant * 0.14
 	if not p.is_goalie: hip_y += -0.04 * cw + 0.03 * sin(min(1.0, swing) * PI)
 	var idle = clamp(1.0 - sp / 1.2, 0.0, 1.0)
-	var sway = (sin(ph) * 0.09 * A + sin(now * 1.3 + p.num) * 0.025 * idle if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
+	var sway = (sin(now * 1.3 + p.num) * 0.025 * idle if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
 	model.position = w2l(shift_x, 0, shift_z + roll * 0.3 + sway)
-	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z))
+	var pel = Vector3.ZERO
+	if not p.is_goalie:
+		# Bei jedem Schritt wandert das Becken über das Gleitbein, weg vom Abdruckbein (rechtes Bein drückt in Phase 0..0,62)
+		pel = w2l(0.0, 0.0, sin(ph + 0.3) * 0.13 * A * (1.0 - stop) * (1.0 - back_k))
+	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z) + MMi.basis * pel)
 	if not p.is_goalie:
 		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
 		# Rücken wie bei echten Spielern: die Vorlage kommt aus der Hüfte (Becken kippt nach vorn), der Rücken bleibt
@@ -793,8 +797,8 @@ func update_pose(dt: float, now: float) -> void:
 		aim_bone("Spine", sl.call(0.82)); aim_bone("Spine1", sl.call(0.94)); aim_bone("Spine2", sl.call(1.04)); aim_bone("Neck", sl.call(0.62))
 	var breathe = sin(now * 2.1 + p.num) * 0.02
 	# Schultern gegen das Becken (Gegenrotation), dazu Atmen und kleine Gewichtswechsel im Stand
-	_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.2 * A + breathe)
-	_post_rot("Spine2", cdir["Spine2"], -sin(ph) * 0.12 * A)
+	_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.1 * A + breathe)
+	_post_rot("Spine2", cdir["Spine2"], -sin(ph) * 0.06 * A)
 	# Schuss: Oberkörper dreht beim Ausholen zur Schlägerseite ein und beim Durchschwung heraus
 	if not p.is_goalie:
 		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)

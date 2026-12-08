@@ -598,6 +598,9 @@ func skate_to(p, wx: float, wy: float, dt: float, max_s: float) -> void:
 		p.vx += ux * par + qx; p.vy += uy * par + qy
 		lat = (qx * (-p.fy) + qy * p.fx) / max(dt, 1e-3)
 		if qm > ql * 0.6: eff = max(eff, 0.6)
+		# Tempo halten heißt weiter abdrücken: wer schnell fahren will, gleitet nicht, sondern läuft weiter (vorher Einsatz 0 bei Höchsttempo)
+		var want = hyp(wx, wy)
+		if want > 3.0 and v > want * 0.85 and brk < 0.2: eff = max(eff, 0.55 if p.sprinting else 0.45)
 	var k = min(1.0, dt * 6)
 	p.effort += (eff - p.effort) * k; p.brake += (brk - p.brake) * k; p.lat_a += (lat - p.lat_a) * min(1.0, dt * 5)
 
