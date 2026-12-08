@@ -19,6 +19,15 @@ func _ready() -> void:
 func _buttons() -> Dictionary:
 	var s = size
 	var u = clamp(s.y / 720.0, 0.6, 1.4)
+	if pk_mode == "shoot":
+		return {
+			"slap": {"pos": Vector2(s.x - 120 * u, s.y - 120 * u), "r": 74 * u, "label": "SCHUSS", "col": Color("#d4ff00")},
+			"wrist": {"pos": Vector2(s.x - 120 * u, s.y - 285 * u), "r": 58 * u, "label": "SCHLENZEN", "col": Color("#ffffff")},
+			"pass": {"pos": Vector2(s.x - 275 * u, s.y - 90 * u), "r": 60 * u, "label": "ANLAUF", "col": Color("#5ad1ff")},
+			"trick": {"pos": Vector2(s.x - 265 * u, s.y - 235 * u), "r": 46 * u, "label": "FINTE", "col": Color("#b892ff")},
+		}
+	if pk_mode == "keep":
+		return {"slap": {"pos": Vector2(s.x - 120 * u, s.y - 120 * u), "r": 80 * u, "label": "HECHTEN", "col": Color("#4cc9f0")}}
 	return {
 		"slap": {"pos": Vector2(s.x - 120 * u, s.y - 120 * u), "r": 74 * u, "label": "SCHUSS" if has_ball else "STOCHERN", "col": Color("#d4ff00") if has_ball else Color("#ff4d6d")},
 		"wrist": {"pos": Vector2(s.x - 120 * u, s.y - 285 * u), "r": 58 * u, "label": "SCHLENZEN" if has_ball else "FEGEN", "col": Color("#ffffff") if has_ball else Color("#ffb020")},
@@ -34,9 +43,12 @@ func _input(e: InputEvent) -> void:
 			var bt = _buttons()
 			for k in bt:
 				if e.position.distance_to(bt[k].pos) < bt[k].r * 1.15: hit = k
+			var cell = _cell_at(e.position) if hit == "" else -1
 			if hit != "":
 				held[e.index] = hit; pressed.emit(hit, true)
 				Input.vibrate_handheld(12)   # kurzes Feedback (Android; iOS-Browser ignoriert es)
+			elif cell >= 0:
+				pressed.emit("cell_%d" % cell, true); Input.vibrate_handheld(12)
 			elif e.position.x < size.x * 0.5 and joy_id < 0:
 				joy_id = e.index; joy_center = e.position; move = Vector2.ZERO
 		else:
@@ -52,6 +64,16 @@ func _input(e: InputEvent) -> void:
 		queue_redraw()
 
 var _last_key = ""
+# Strafstoß: "" / "shoot" / "keep"; Bildschirm-Rechtecke der 9 Torfelder (zum Antippen); Restzeit im Penaltyschießen
+var pk_mode := ""
+var pk_rects := []
+var pk_clock := -1.0
+var pk_hint := ""
+
+func _cell_at(pos: Vector2) -> int:
+	for i in pk_rects.size():
+		if pk_rects[i] != null and pk_rects[i].grow(6).has_point(pos): return i
+	return -1
 var charge := -1.0        # Schuss-Aufladung 0..1 (-1 = lädt nicht)
 var charge_btn := ""
 
@@ -62,7 +84,7 @@ func set_charge(c: float, kind: String) -> void:
 
 func _process(_dt: float) -> void:
 	# Nur neu zeichnen, wenn sich etwas sichtbar ändert (spart auf dem Handy mehrere ms pro Bild)
-	var k = "%s|%s|%s|%d" % [has_ball, enabled, size, held.size()]
+	var k = "%s|%s|%s|%d|%s|%s|%d" % [has_ball, enabled, size, held.size(), pk_mode, pk_hint, ceili(pk_clock * 10)]
 	if k != _last_key:
 		_last_key = k; queue_redraw()
 
@@ -93,6 +115,27 @@ func _draw() -> void:
 			var wdt = 9.0 if not full else 9.0 + 3.0 * sin(Time.get_ticks_msec() * 0.03)
 			draw_arc(b.pos, b.r + 12, -PI / 2, -PI / 2 + TAU * charge, 64, col, wdt, true)
 	_draw_charge_bar(font)
+	_draw_pk(font)
+
+func _draw_pk(font) -> void:
+	if pk_mode == "": return
+	var u = clamp(size.y / 720.0, 0.6, 1.4)
+	if pk_hint != "":
+		var fs = int(20 * u)
+		var w = font.get_string_size(pk_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var r = Rect2(Vector2(size.x / 2 - w / 2 - 14 * u, 64 * u), Vector2(w + 28 * u, 34 * u))
+		draw_rect(r, Color(0.02, 0.03, 0.06, 0.72))
+		draw_string(font, r.position + Vector2(14 * u, 25 * u), pk_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color.WHITE)
+	if pk_clock >= 0:
+		# 5-Sekunden-Uhr im Penaltyschießen (Art. 32)
+		var c = Vector2(size.x / 2, 140 * u); var r = 34 * u
+		draw_circle(c, r, Color(0.02, 0.03, 0.06, 0.78))
+		var k = clamp(pk_clock / 5.0, 0.0, 1.0)
+		var col = Color("#d4ff00") if pk_clock > 2 else Color("#ff3b30")
+		draw_arc(c, r - 4 * u, -PI / 2, -PI / 2 + TAU * k, 48, col, 6 * u, true)
+		var t = str(ceili(pk_clock)); var fs2 = int(36 * u)
+		var tw = font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2).x
+		draw_string(font, c + Vector2(-tw / 2, fs2 * 0.36), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs2, Color.WHITE)
 
 ## Kraftbalken unten in der Mitte: zeigt beim Halten von PASS / SCHLENZEN / SCHUSS, wie hart es wird
 func _draw_charge_bar(font) -> void:

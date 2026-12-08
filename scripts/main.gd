@@ -20,6 +20,24 @@ var head_arrow: MeshInstance3D     # Pfeil über dem gesteuerten Spieler
 var aim_arrow: MeshInstance3D      # Zielpfeil am Boden (Schuss- bzw. Passrichtung)
 var aim_mat: StandardMaterial3D
 var net_prev := Vector3.ZERO
+const PK_CELL_SHADER_CODE = """
+shader_type spatial;
+render_mode unshaded, cull_disabled, depth_test_disabled, blend_mix, shadows_disabled;
+uniform vec4 fill : source_color = vec4(1.0, 1.0, 1.0, 0.0);
+uniform vec4 edge : source_color = vec4(1.0, 1.0, 1.0, 0.7);
+void fragment() {
+	vec2 d = min(UV, 1.0 - UV);
+	float e = 1.0 - smoothstep(0.035, 0.06, min(d.x * 1.6, d.y));
+	vec4 c = mix(fill, edge, e);
+	ALBEDO = c.rgb; ALPHA = c.a;
+}
+"""
+var PK_CELL_SHADER: Shader
+var pk_cells := []          # 9 Felder auf der Torlinie beim Strafstoß
+var pk_cam_k := 0.0
+var pk_flash := 0.0
+var pk_slow_armed := false
+var slowmo := 0.0
 var net_pv := Vector3.ZERO
 var cam: Camera3D
 var touch
@@ -127,6 +145,14 @@ func _build_ball() -> void:
 	aim_arrow.material_override = aim_mat
 	aim_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(aim_arrow)
+	PK_CELL_SHADER = Shader.new(); PK_CELL_SHADER.code = PK_CELL_SHADER_CODE
+	# Strafstoß: Tor in 9 Felder geteilt (Quads auf der Torlinie, Lücken = Rahmenlinien)
+	for i in 9:
+		var q = MeshInstance3D.new(); var qm = QuadMesh.new(); qm.size = Vector2(sim.GW / 3.0 * 0.98 - 0.035, 0.35 - 0.035)
+		q.mesh = qm
+		var m = ShaderMaterial.new(); m.shader = PK_CELL_SHADER; m.render_priority = 3
+		q.material_override = m; q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; q.visible = false
+		add_child(q); pk_cells.append(q)
 
 # ---------- Eingabe ----------
 static func _ensure_inputs() -> void:
@@ -146,6 +172,18 @@ func _unhandled_input(e: InputEvent) -> void:
 	if e.is_action_pressed("pass"): sim.on_pass_down()
 	elif e.is_action_released("pass"): sim.on_pass_up()
 	if e.is_action_pressed("trick"): sim.on_trick()
+	# Ziffernblock 1–9 = Torfelder (7 8 9 oben, 1 2 3 unten)
+	if e is InputEventKey and e.pressed and sim.pkd != null:
+		var n = -1
+		if e.keycode >= KEY_KP_1 and e.keycode <= KEY_KP_9: n = e.keycode - KEY_KP_1
+		elif e.keycode >= KEY_1 and e.keycode <= KEY_9: n = e.keycode - KEY_1
+		if n >= 0:
+			var cell = (n / 3) * 3 + (n % 3 if sim.pkd.role == "shoot" else 2 - n % 3)
+			sim.on_cell(cell)
+	# Maus: Feld anklicken
+	if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT and sim.pkd != null:
+		var c = touch._cell_at(e.position)
+		if c >= 0: sim.on_cell(c)
 	if e.is_action_pressed("pause") and sim.state != "menu": ui.toggle_pause()
 
 func _on_button(name: String, down: bool) -> void:
@@ -161,6 +199,8 @@ func _on_button(name: String, down: bool) -> void:
 			else: sim.on_pass_up()
 		"trick":
 			if down: sim.on_trick()
+		_:
+			if name.begins_with("cell_") and down: sim.on_cell(int(name.substr(5)))
 
 # ---------- Spielschleife ----------
 var crowd_hype := 0.1
@@ -277,6 +317,8 @@ func _process(dt: float) -> void:
 	if not ui.paused and sim.state != "menu" and sim.state != "end":
 		if hitstop > 0:
 			hitstop -= dt; dt *= 0.2
+		elif slowmo > 0:
+			slowmo -= dt; dt *= 0.35      # Zeitlupe, wenn der Strafstoß aufs Tor fliegt
 		acc += dt
 		var n = 0
 		while acc >= STEP and n < 6:
@@ -337,7 +379,7 @@ func _render(dt: float) -> void:
 	ball_shadow.position = Vector3(b.x + 0.04, 0.003, b.y + 0.03)
 	var c = sim.controlled
 	ring.visible = false
-	head_arrow.visible = c != null and sim.state != "menu" and replay == null
+	head_arrow.visible = c != null and sim.state != "menu" and replay == null and sim.pkd == null
 	if head_arrow.visible:
 		head_arrow.position = Vector3(c.x, 2.55 + 0.08 * sin(Time.get_ticks_msec() * 0.006), c.y)
 	_update_aim(c)
@@ -362,12 +404,27 @@ func _render(dt: float) -> void:
 		cam.fov = 40.0
 		cam.position = Vector3(sim.W / 2 + cos(a) * 17.0, 5.5 + sin(a * 0.7) * 1.2, sim.H / 2 + sin(a) * 12.0)
 		look_at = Vector3(sim.W / 2 + cos(a + 0.9) * 4.0, 0.6, sim.H / 2 + sin(a + 0.9) * 3.0)
+	# Strafstoß-Kamera: hinter dem Schützen (eigener Schuss) bzw. hinter dem Tor über die Schulter des Torwarts
+	var pk_on = sim.pkd != null and replay == null and sim.state in ["setpiece", "play", "so_wait"]
+	pk_cam_k = move_toward(pk_cam_k, 1.0 if pk_on else 0.0, dt * 2.2)
+	if pk_on:
+		var pk = sim.pkd; var v = pk.shooter; var dr = pk.dir; var gx = pk.gx
+		var cp: Vector3; var la: Vector3; var fv := 44.0
+		if pk.role == "shoot":
+			# über die linke Schulter (Stockseite rechts frei), leicht erhöht -> Tor und Torwart frei sichtbar
+			cp = Vector3(v.x - dr * 2.6, 1.75, v.y - 0.95 * dr); la = Vector3(gx, 0.45, sim.H / 2 + 0.15 * dr); fv = 40.0
+		else:
+			cp = Vector3(gx + dr * 2.75, 1.6, sim.H / 2 - 0.3 * dr); la = Vector3(v.x, 0.5, v.y); fv = 40.0
+		if pk.res != "": fv -= 4.0 * min(1.0, pk.res_t)
+		var k = pk_cam_k * pk_cam_k * (3.0 - 2.0 * pk_cam_k)
+		cam.position = cam.position.lerp(cp, k); look_at = look_at.lerp(la, k); cam.fov = lerpf(cam.fov, fv, k)
+	_update_pk(pk_on)
 	cam.cull_mask = 0xFFFFF if sim.state == "menu" else (0xFFFFF & ~2)
 	cam.look_at(look_at)
 
 ## Zielpfeil: mit Ball am Schläger zeigt er, wohin Schuss (inkl. Zielhilfe) bzw. Pass geht; beim Aufladen wächst er
 func _update_aim(c) -> void:
-	var show = c != null and replay == null and sim.state == "play" and sim.ball.owner == c
+	var show = c != null and replay == null and sim.state == "play" and sim.ball.owner == c and sim.pkd == null
 	aim_arrow.visible = show
 	if not show: return
 	var dir := Vector2.ZERO; var col := Color("#d4ff00"); var len := 2.6
@@ -390,6 +447,60 @@ func _update_aim(c) -> void:
 	aim_arrow.position = Vector3(c.x + dir.x * 0.45, 0.015, c.y + dir.y * 0.45)
 	aim_arrow.rotation = Vector3(0, -atan2(dir.y, dir.x), 0)
 	aim_arrow.scale = Vector3(len, 1, 1 + 0.6 * k)
+
+## Strafstoß-Anzeige: 9 Felder, Auswahl, Antippen, Knöpfe, Hinweise, 5-s-Uhr
+func _update_pk(on: bool) -> void:
+	var pk = sim.pkd
+	var tm = Time.get_ticks_msec() * 0.001
+	pk_flash = max(0.0, pk_flash - 0.016)
+	if not on or pk_cam_k < 0.5:
+		for q in pk_cells: q.visible = false
+		touch.pk_mode = ""; touch.pk_rects = []; touch.pk_clock = -1.0; touch.pk_hint = ""
+		return
+	var rects = []
+	var fired = pk.fired
+	if pk_slow_armed and fired and sim.ball.owner == null:
+		pk_slow_armed = false; slowmo = 0.55
+	for i in 9:
+		var q = pk_cells[i]
+		var cp = sim.pk_cell_pos(i, pk.dir)
+		q.position = Vector3(pk.gx - pk.dir * 0.02, cp.y + 0.005, cp.x)
+		q.rotation = Vector3(0, PI / 2, 0)
+		q.visible = true
+		var fill = Color(1, 1, 1, 0.0); var edge = Color(1, 1, 1, 0.55)
+		var hi = Color("#d4ff00") if pk.role == "shoot" else Color("#4cc9f0")
+		if pk.role == "shoot":
+			if i == pk.cell: fill = Color(hi.r, hi.g, hi.b, 0.32 + 0.1 * sin(tm * 8.0)); edge = hi
+		else:
+			if pk.commit_t >= 0 and pk.t >= pk.commit_t and i == pk.gk_cell: fill = Color(hi.r, hi.g, hi.b, 0.5); edge = hi
+			elif pk.commit_t < 0 and i == pk.gk_sel: fill = Color(hi.r, hi.g, hi.b, 0.25 + 0.1 * sin(tm * 8.0)); edge = hi
+		if fired:
+			# nach dem Schuss: Ziel des Schützen rot aufleuchten lassen, Rest ausblenden
+			var a = clamp(1.0 - (pk.t - pk.release_t) * 0.8, 0.0, 1.0)
+			if i == pk.cell and pk.res != "": fill = Color(1.0, 0.25, 0.2, 0.45 * a); edge = Color(1.0, 0.3, 0.2, a)
+			else: fill.a *= a; edge.a *= a
+		q.material_override.set_shader_parameter("fill", fill)
+		q.material_override.set_shader_parameter("edge", edge)
+		# Bildschirm-Rechteck zum Antippen
+		var hw = sim.GW / 6.0 * 0.98; var hh = 0.175
+		var r := Rect2()
+		var first = true
+		for c in [Vector3(0, -hh, -hw), Vector3(0, -hh, hw), Vector3(0, hh, -hw), Vector3(0, hh, hw)]:
+			var w = q.position + c
+			if cam.is_position_behind(w): first = true; r = Rect2(); break
+			var sp = cam.unproject_position(w)
+			if first: r = Rect2(sp, Vector2.ZERO); first = false
+			else: r = r.expand(sp)
+		rects.append(r if r.size.x > 4 and not fired else null)
+	touch.pk_rects = rects
+	touch.pk_mode = pk.role
+	touch.pk_clock = (5.0 - sim.so.t) if sim.so != null and sim.state == "play" and not fired else -1.0
+	var hint := ""
+	if sim.state == "setpiece": hint = "WARTEN AUF DEN PFIFF – " + ("Ziel schon wählen" if pk.role == "shoot" else "nicht bewegen, sonst Gelb")
+	elif not fired:
+		if pk.role == "shoot": hint = "ZIELEN: Joystick / Feld antippen · SCHUSS oder SCHLENZEN halten = Kraft · ANLAUF · FINTE"
+		else: hint = "ECKE WÄHLEN: Joystick / Feld antippen · HECHTEN im richtigen Moment – zu früh liest dich der Schütze"
+	touch.pk_hint = hint
 
 ## Ball prallt im Tor ab -> Netz beult aus (Richtungswechsel innerhalb des Torkastens)
 func _net_check(bpos: Vector3, dt: float) -> void:
@@ -433,6 +544,13 @@ func _buzz(ms: int) -> void:
 
 func _on_sim_event(kind: String, d: Dictionary) -> void:
 	match kind:
+		"pk_shot":
+			pk_slow_armed = true
+		"pk_result":
+			if d.res == "save":
+				audio.cheer(0.7); shake = 0.25; _buzz(60)
+				if sim.so == null: ui.big("GEHALTEN!", "")
+			elif d.res == "miss" and sim.so == null: ui.big("DANEBEN!", "")
 		"goal_so":
 			audio.play("horn", -4.0); audio.cheer(0.8)
 		"goal":

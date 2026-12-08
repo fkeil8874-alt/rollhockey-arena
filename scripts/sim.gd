@@ -218,6 +218,7 @@ func start_match() -> void:
 	event.emit("start", {})
 
 func reset_positions(kt: int) -> void:
+	pkd = null
 	for p in players:
 		var dir := team_dir(p.team)
 		p.vx = 0; p.vy = 0; p.fx = dir; p.fy = 0; p.pickup_cd = 0; p.hold_time = 0
@@ -259,6 +260,7 @@ func move_input() -> Dictionary:
 	return {"x": v.x, "y": v.y, "m": m}
 
 func on_shoot_down(type: String) -> void:
+	if pk_input(type, true): return
 	if state != "play" or controlled == null: return
 	var p = controlled
 	if ball.owner == p:
@@ -275,6 +277,7 @@ func on_shoot_down(type: String) -> void:
 		else: tackle(p, "poke" if type == "slap" else "sweep")
 
 func on_shoot_up(type: String) -> void:
+	if pk_input(type, false): return
 	if not charging or charge_type != type: return
 	charging = false
 	if state == "play" and ball.owner == controlled:
@@ -285,8 +288,12 @@ func on_shoot_up(type: String) -> void:
 func on_pass() -> void:
 	on_pass_down(); on_pass_up()
 
+func on_cell(cell: int) -> void:
+	pk_input("cell_%d" % cell, true)
+
 ## Pass halten = aufladen (härter, weiter), kurz tippen = Standardpass
 func on_pass_down() -> void:
+	if pk_input("pass", true): return
 	if state != "play" or controlled == null: return
 	if ball.owner == controlled and controlled == pk_shooter:
 		emit_popup(controlled.x, controlled.y, "KEIN PASS BEIM STRAFSTOSS", "#facc15"); return
@@ -295,12 +302,14 @@ func on_pass_down() -> void:
 	else: switch_player()
 
 func on_pass_up() -> void:
+	if pk_input("pass", false): return
 	if not charging or charge_type != "pass": return
 	charging = false
 	if state == "play" and ball.owner == controlled:
 		user_pass(min(1.0, charge_t / CHARGE_T["pass"]) if charge_t >= 0.15 else -1.0)
 
 func on_trick() -> void:
+	if pk_input("trick", true): return
 	if state == "play" and controlled != null and ball.owner == controlled: do_trick(controlled, "auto")
 
 # ---------- Tacklings ----------
@@ -1095,6 +1104,7 @@ func physics(dt: float, live: bool) -> void:
 		else:
 			ball.px = ball.x
 			ball.x += ball.vx * h; ball.y += ball.vy * h
+			if pkd != null: pk_ball_step()
 			var hit = confine(ball, BR, 0.75)
 			if hit > 3: sfx("bounce", hit)
 			if hit > 0.3: ball.lift = null
@@ -1115,6 +1125,7 @@ func physics(dt: float, live: bool) -> void:
 					ball.x = ball.px; ball.vx *= -0.35; ball.vy *= 0.7; ball.vh = abs(ball.vh) * 0.3; sfx("post", 6)
 			for p in players:
 				if p.tunnel_t > 0: continue
+				if pkd != null and pkd.flight != null and pkd.flight.ghost and (p.is_goalie or p == pkd.shooter): continue
 				var top = (0.55 if p.bf > 0.5 else 1.25) if p.is_goalie else 1.55
 				if ball.h > top: continue
 				var cx = p.x; var cy = p.y
@@ -1472,6 +1483,7 @@ func penalty(v, sub := "", dist := 5.4, txt := "STRAFSTOSS", place_others := tru
 	pk_shooter = v
 	if so == null and time_left < 3.0: time_left = 5.0   # Art. 30.14
 	ref("penalty" if dist < 6 else "dfh", {"x": gx - dir * dist, "y": H / 2, "team": t, "gx": gx, "dir": dir})
+	pk_begin(v, [v, sub, dist, txt, place_others])
 
 ## 45 Sekunden abgelaufen (Art. 10.4d / 27.3f)
 func viol_45() -> void:
@@ -1733,7 +1745,8 @@ func update(dt: float) -> void:
 			if so.done: end_match()
 			else: so_next()
 		return
-	if pk_shooter != null and state == "play" and so == null:
+	pk_update(dt)
+	if pk_shooter != null and state == "play" and so == null and pkd == null:
 		pk_shooter.pk_t += dt
 		if ball.owner != pk_shooter or pk_shooter.pk_t > 6: pk_shooter.pk_t = 0; release_pk()
 	if state == "setpiece":
@@ -1797,9 +1810,10 @@ func update(dt: float) -> void:
 	for p in players.duplicate():
 		update_tricks(p, dt)
 		update_tackle(p, dt)
-		var me = p == controlled and not ai_all
+		var me = p == controlled and not ai_all and not (pkd != null and pkd.role == "keep")   # beim Halten steuert man den Torwart
 		if not me: p.sprinting = false; p.stamina = min(1.0, p.stamina + 0.2 * dt)
-		if p.wrap_t > 0 or p.tunnel_run > 0: pass
+		if pkd != null and (p == pkd.shooter or p == pkd.gk): pk_drive(p, dt)
+		elif p.wrap_t > 0 or p.tunnel_run > 0: pass
 		elif p.pk_lock: p.vx *= 0.85; p.vy *= 0.85; p.effort = 0; p.sprinting = false
 		elif me: user_control(p, dt)
 		elif p.is_goalie: ai_goalie(p, dt)
@@ -1833,5 +1847,256 @@ func update(dt: float) -> void:
 			set_controlled(n)
 
 func end_match() -> void:
+	pkd = null
 	state = "end"
 	event.emit("end", {"score": score.duplicate(), "shots": shots.duplicate(), "so": so.goals.duplicate() if so != null else null, "period": period})
+
+# ---------- Strafstoß-Duell (Penalty 5,40 m, direkter Freistoß 7,40 m, Penaltyschießen) ----------
+# Art. 29/30/32: Schütze und Torwart stehen bis zum Pfiff still (Torwart: Vorderachsen auf der Linie).
+# Nach dem Pfiff darf der Schütze direkt schießen oder auf das Tor zulaufen; im Penaltyschießen 5 s Zeit.
+# Torwart bewegt sich zu früh -> Gelb + Wiederholung; Schütze läuft zu früh los -> Gelb + indirekter Freistoß.
+# Das Tor ist in 9 Felder geteilt (Index = Reihe * 3 + Spalte, Reihe 0 = unten, Spalte 0 = links aus Sicht des Schützen).
+const PK_ROW_H = [0.17, 0.52, 0.86]
+var pkd = null
+
+func pk_cell_pos(cell: int, dir: float) -> Vector2:
+	var col = cell % 3; var row = cell / 3
+	return Vector2(H / 2 + (col - 1) * (GW / 3.0) * 0.98 * dir, PK_ROW_H[row])
+
+func pk_begin(v, args: Array) -> void:
+	pkd = null
+	if ai_all: return
+	var gk = _opp_goalie(v.team)
+	if gk == null: return
+	var dir = team_dir(v.team)
+	pkd = {"role": "shoot" if v.team == 0 else "keep", "shooter": v, "gk": gk, "dir": dir, "gx": opp_goal_x(v.team),
+		"cell": 4, "gk_sel": 4, "gk_cell": -1, "commit_t": -1.0, "t": 0.0, "fired": false, "release_t": -1.0,
+		"flight": null, "res": "", "res_t": 0.0, "anlauf": false, "feint_t": -9.0, "feints": 0, "args": args,
+		"dist": args[2], "plan": null, "gk_bf": 0.0}
+	if pkd.role == "keep":
+		# KI-Schütze: Anlauf, evtl. Finte, Zielfeld nach typischer Verteilung (unten außen am häufigsten)
+		var w = [3.0, 1.0, 3.0, 2.0, 0.6, 2.0, 2.2, 0.8, 2.2]
+		var tot := 0.0
+		for x in w: tot += x
+		var r = randf() * tot; var cell := 0
+		for i in 9:
+			r -= w[i]
+			if r <= 0: cell = i; break
+		var ra = randf_range(0.3, 1.6)
+		pkd.plan = {"cell": cell, "ra": ra, "stop": randf_range(2.6, args[2]), "feint": randf() < 0.35,
+			"fire_t": ra + randf_range(0.15, 0.7), "type": "slap" if randf() < 0.4 else "wrist", "c": randf_range(0.6, 1.0)}
+
+func pk_input(name: String, down: bool) -> bool:
+	if pkd == null: return false
+	if state != "setpiece" and state != "play": return true
+	var pre = state == "setpiece"
+	if name.begins_with("cell_"):
+		var c = int(name.substr(5))
+		if pkd.role == "shoot": pkd.cell = c
+		else:
+			pkd.gk_sel = c
+			if down: pk_commit(c)
+		return true
+	if pkd.role == "shoot":
+		if pkd.fired: return true
+		if pre:
+			if down and name in ["slap", "wrist", "pass"]: pk_shooter_early()
+			return true
+		match name:
+			"slap", "wrist":
+				if down:
+					if not charging: charging = true; charge_t = 0; charge_type = name
+				elif charging and charge_type == name:
+					charging = false; pk_fire(name, min(1.0, charge_t / CHARGE_T[name]))
+			"pass": pkd.anlauf = down
+			"trick":
+				if down and pkd.feints < 2 and do_trick(pkd.shooter, "fake"):
+					pkd.feints += 1; pkd.feint_t = pkd.t
+		return true
+	# Torwart
+	if name == "slap" and down: pk_commit(pkd.gk_sel)
+	return true
+
+func pk_commit(cell: int) -> void:
+	if pkd.commit_t >= 0: return
+	if state == "setpiece":
+		pk_gk_early(); return
+	pkd.gk_cell = cell; pkd.commit_t = pkd.t
+	pk_gk_pose(cell)
+
+## Torwart springt in Richtung Feld: Pantalla zur Seite, unten Knie/Schienen, oben aufrecht mit der Fanghand
+func pk_gk_pose(cell: int) -> void:
+	var g = pkd.gk
+	var p = pk_cell_pos(cell, pkd.dir)
+	g.bf_dx = 0.0; g.bf_dy = clamp((p.x - g.y) * 1.6, -1.0, 1.0)
+	pkd.gk_bf = [1.0, 0.8, 0.45][cell / 3] if cell % 3 != 1 else [1.0, 0.75, 0.15][cell / 3]
+
+func _yellow(f, why: String) -> void:
+	emit_popup(f.x, f.y, "GELBE KARTE", "#facc15")
+	event.emit("card", {"kind": "yellow", "team": f.team, "num": f.num})
+	ref("card", {"x": f.x, "y": f.y, "card": "yellow", "team": f.team, "num": f.num})
+	event.emit("banner", {"text": "GELBE KARTE", "sub": why})
+
+func pk_gk_early() -> void:
+	var a = pkd.args; var g = pkd.gk
+	_yellow(g, "Torwart vor dem Pfiff bewegt – Wiederholung (Art. 30)")
+	event.emit("whistle", {})
+	var v = pkd.shooter
+	penalty(v, "WIEDERHOLUNG · Gelb für den Torwart (zu früh bewegt)", a[2], a[3], a[4])
+	if pkd != null: pkd.args = a
+	if so != null: pk_shooter = v
+
+func pk_shooter_early() -> void:
+	var v = pkd.shooter; var bx = ball.x; var by = ball.y
+	_yellow(v, "Schütze vor dem Pfiff losgelaufen (Art. 30)")
+	pkd = null; charging = false
+	if so != null: state = "play"; so_result(false, "Zu früh losgelaufen"); return
+	release_pk()
+	ifh(1 - v.team, bx, by, "INDIREKTER FREISTOSS", "Schütze zu früh – Freistoß für " + team(1 - v.team).id)
+
+func _gauss() -> float:
+	return (randf() + randf() + randf() - 1.5) * 1.15
+
+func pk_fire(type: String, c: float) -> void:
+	if pkd == null or pkd.fired: return
+	var v = pkd.shooter; var dir = pkd.dir; var gx = pkd.gx
+	if ball.owner != v: return
+	var cell: int = pkd.cell if pkd.role == "shoot" else pkd.plan.cell
+	# KI-Schütze liest einen Torwart, der zu früh springt, und schießt in die andere Ecke
+	if pkd.role == "keep" and pkd.commit_t >= 0 and randf() < 0.8:
+		var gc = pkd.gk_cell % 3
+		var opts = []
+		for i in 9:
+			if abs(i % 3 - gc) == 2 or (gc == 1 and i % 3 != 1): opts.append(i)
+		cell = opts[randi() % opts.size()]
+	pkd.cell = cell
+	var slap = type == "slap"
+	var spd = (14.0 + 14.0 * c) if slap else (10.0 + 9.0 * c)
+	var skill = 1.0 if v.team == 0 else [1.25, 1.0, 0.8][settings.diff]
+	var tp = pk_cell_pos(cell, dir)
+	var ey = _gauss() * (0.06 + (0.12 * c if slap else 0.03)) * skill
+	var eh = _gauss() * (0.05 + (0.1 * c if slap else 0.03)) * skill + (0.25 * (c - 0.88) / 0.12 if slap and c > 0.88 else 0.0)
+	var ty = tp.x + ey; var th = max(0.06, tp.y + eh)
+	var bx = v.x + v.fx * (v.r + 0.3)
+	var D = max(0.5, abs(gx - bx)); var dy = ty - v.y
+	var L = hyp(D, dy)
+	var q = min(0.95, 0.55 * L / spd)
+	var T = -log(1.0 - q) / 0.55
+	var vh = (th - 0.05 + 4.9 * T * T) / T
+	var wide = abs(ty - H / 2) > GW / 2 - BR * 0.5 or th > GH - BR * 0.5
+	pkd.fired = true; pkd.release_t = pkd.t + (0.3 if slap else 0.22)
+	pkd.flight = {"T": T, "wide": wide, "done": false, "ghost": true, "cell": cell, "spd": spd, "ty": ty, "th": th}
+	charging = false
+	# KI-Torwart rät beim Abschuss (Finte kurz vorher -> öfter falsch)
+	if pkd.role == "shoot":
+		var pc = [0.3, 0.4, 0.5][settings.diff] * (0.45 if pkd.t - pkd.feint_t < 0.7 else 1.0)
+		var gcol = cell % 3 if randf() < pc else ((cell % 3 + 1 + randi() % 2) % 3)
+		var grow = cell / 3 if randf() < 0.6 else randi() % 3
+		pkd.gk_cell = grow * 3 + gcol; pkd.commit_t = pkd.release_t + randf_range(-0.05, 0.12)
+	v.wind = {"t": 0.0, "dur": 0.3 if slap else 0.22, "type": type, "args": [D / L * dir, dy / L, spd, type, vh]}
+	v.wind_dur = v.wind.dur
+	event.emit("pk_shot", {"cell": cell, "type": type, "c": c})
+
+func pk_save_p(gk_cell: int, cell: int, spd: float) -> float:
+	var col = cell % 3; var row = cell / 3
+	var p := 0.0
+	if gk_cell < 0:
+		p = ([0.75, 0.7, 0.5][row] if col == 1 else [0.12, 0.06, 0.04][row])
+	else:
+		var gc = gk_cell % 3; var gr = gk_cell / 3
+		var dc = abs(gc - col); var dr = abs(gr - row)
+		if dc == 0: p = [0.9, 0.55, 0.2][dr]
+		elif dc == 1: p = [0.45, 0.22, 0.06][dr]
+		else: p = 0.02
+	return p * clamp(1.35 - spd / 45.0, 0.7, 1.1)
+
+## Läuft in jedem Physik-Teilschritt: kurz vor dem Torwart wird entschieden (Parade / Tor / daneben)
+func pk_ball_step() -> void:
+	var f = pkd.flight
+	if f == null or f.done or ball.owner != null: return
+	var d = (pkd.gx - ball.x) * pkd.dir
+	if d > 1.05: return
+	f.done = true
+	if f.wide: f.ghost = false; pkd.res = "miss"; event.emit("pk_result", {"res": "miss"}); return
+	var gk = pkd.gk
+	var k := 1.0
+	if pkd.role == "keep":
+		if pkd.commit_t < 0: k = 1.0
+		elif pkd.commit_t > pkd.release_t:
+			k = clamp(1.0 - (pkd.commit_t - pkd.release_t) / (f.T * 0.9), 0.0, 1.0)
+	var sp = pk_save_p(pkd.gk_cell, f.cell, f.spd) * k
+	if pkd.role == "keep" and pkd.commit_t >= 0 and k < 1.0:
+		sp = max(sp, pk_save_p(-1, f.cell, f.spd) * (1.0 - k))
+	if randf() < sp:
+		ball.vx = -ball.vx * 0.22; ball.vy = ball.vy * 0.3 + (randf() - 0.5) * 3.0
+		ball.vh = (1.2 + randf() * 1.6) if f.cell / 3 == 2 else max(ball.vh * 0.2, 0.6)
+		ball.last_touch = gk; touched(gk); ball.lift = null; ball.pass_target = null
+		gk.save_t = 1; emit_popup(gk.x, gk.y, "PARADE!", "#4cc9f0"); sfx("save")
+		pkd.res = "save"; f.ghost = false
+		event.emit("pk_result", {"res": "save"})
+	else:
+		pkd.res = "goal"
+
+func pk_drive(p, dt: float) -> void:
+	var v = pkd.shooter; var g = pkd.gk; var dir = pkd.dir
+	if p == g:
+		p.vx = 0; p.vy = 0; p.effort = 0
+		p.x = move_toward(p.x, pkd.gx - dir * 0.42, dt * 2.0)
+		p.fx = -dir; p.fy = 0
+		var tgt = pkd.gk_bf if pkd.commit_t >= 0 and pkd.t >= pkd.commit_t else 0.0
+		p.bf = move_toward(p.bf, tgt, dt * 5.0)
+		return
+	# Schütze
+	p.effort = 0; p.sprinting = false
+	if pkd.fired or state != "play":
+		p.vx *= 0.85; p.vy *= 0.85; return
+	var front = (pkd.gx - p.x) * dir
+	var go := false; var sp := 0.0
+	if pkd.role == "shoot":
+		go = pkd.anlauf and front > 2.4; sp = 2.0 if charging else 3.2
+		if charging: charge_t += dt
+	else:
+		var pl = pkd.plan
+		go = pkd.t < pl.ra and front > pl.stop; sp = 3.4
+		if pl.feint and pkd.feints == 0 and pkd.t > pl.ra * 0.6:
+			if do_trick(p, "fake"): pkd.feints = 1; pkd.feint_t = pkd.t
+		if pkd.t >= pl.fire_t: pk_fire(pl.type, pl.c)
+	if go:
+		p.vx = dir * sp; p.vy = (H / 2 - p.y) * 1.5; p.fx = dir; p.fy = 0
+	else:
+		p.vx *= 0.8; p.vy *= 0.8
+	if pkd.role == "keep" and not pkd.fired:
+		# Körpersprache: kurz vor dem Schuss dreht der KI-Schütze Schultern/Kelle leicht zur Zielseite –
+		# bei geplanter Finte zeigt er zuerst bewusst auf die falsche Seite
+		var pl = pkd.plan; var side = (pl.cell % 3) - 1
+		if pl.feint and pkd.feints == 0: side = -side if side != 0 else (1 if randf() < 0.5 else -1)
+		var k = clamp((pkd.t - pl.ra * 0.5) / 0.6, 0.0, 1.0)
+		var lat = side * dir * 0.32 * k
+		p.fx = dir; p.fy = lat; var l = hyp(p.fx, p.fy); p.fx /= l; p.fy /= l
+
+func pk_update(dt: float) -> void:
+	if pkd == null: return
+	if state == "play":
+		pkd.t += dt
+		if not pkd.fired:
+			var mv = move_vec
+			if mv.length() > 0.35:
+				var col = 0 if mv.x < -0.35 else (2 if mv.x > 0.35 else 1)
+				var row = 2 if mv.y < -0.35 else (0 if mv.y > 0.35 else 1)
+				if pkd.role == "shoot": pkd.cell = row * 3 + col
+				elif pkd.commit_t < 0: pkd.gk_sel = row * 3 + (2 - col)
+			# Ohne Schuss: im Spiel nach 8 s automatisch schlenzen, im Penaltyschießen regelt so_update die 5 s
+			if pkd.role == "shoot" and so == null and pkd.t > 8.0: pk_fire("wrist", 0.5)
+		if pkd.res != "": pkd.res_t += dt
+		var gone = pkd.fired and ball.owner == null and pkd.t - pkd.release_t > 0.3 and (hyp(ball.vx, ball.vy) < 1.0 or pkd.res_t > 1.4)
+		if so == null and (gone or (pkd.fired and ball.owner != null and ball.owner != pkd.shooter)):
+			pkd = null; release_pk()
+	elif state == "setpiece":
+		var mv = move_vec
+		if mv.length() > 0.35:
+			var col = 0 if mv.x < -0.35 else (2 if mv.x > 0.35 else 1)
+			var row = 2 if mv.y < -0.35 else (0 if mv.y > 0.35 else 1)
+			if pkd.role == "shoot": pkd.cell = row * 3 + col
+			else: pkd.gk_sel = row * 3 + (2 - col)
+	elif state != "so_wait":
+		pkd = null
