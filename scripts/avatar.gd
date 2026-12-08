@@ -175,7 +175,7 @@ static func _masked_mesh(mi: MeshInstance3D, sk: Skeleton3D, model: Node3D) -> M
 				else: acc.low += ww
 			var y := (mesh_to_model * v[i]).y
 			var r := 1.0 if acc.hand > 0.5 else 0.0
-			var bb := 1.0 if (acc.foot > 0.3 and y < 0.2) else 0.0
+			var bb := 1.0 if ((acc.foot > 0.3 and y < 0.2) or (acc.calf + acc.foot > 0.5 and y < 0.175)) else 0.0      # alles im Rollschuh-Schaft unsichtbar
 			var g := 1.0 if acc.calf + acc.foot > 0.5 else 0.0
 			var up := 1.0 if (acc.upper > acc.low or (y > 0.98 and acc.low < 0.9 and s == 0) or (y > 1.0 and s == 0)) else 0.0
 			if g > 0.5: up = 0.0

@@ -427,8 +427,10 @@ for side in ("Left", "Right"):
     me.transform(M)
     sko.name = "SKATE_" + side[0]; me.name = sko.name
     # Schaft steif wie echtes Leder: nur der oberste Rand folgt ein wenig dem Schienbein (sonst verzieht sich der Stiefel wie Gummi)
-    for gname, wfn in ((("mixamorig:" + side + "Foot"), lambda z: 1.0 - max(0.0, min(1.0, (z - 0.24) / 0.05)) * 0.3),
-                       (("mixamorig:" + side + "Leg"), lambda z: max(0.0, min(1.0, (z - 0.24) / 0.05)) * 0.3)):
+    # Unterer Schuh fest am Fuß; der Schaft (Manschette über dem Knöchel) folgt als Ganzes dem Schienbein –
+    # kurzer Übergang am Knöchel, damit nichts verzieht und das Bein nicht durch den Schaft sticht
+    for gname, wfn in ((("mixamorig:" + side + "Foot"), lambda z: 1.0 - max(0.0, min(1.0, (z - 0.185) / 0.025))),
+                       (("mixamorig:" + side + "Leg"), lambda z: max(0.0, min(1.0, (z - 0.185) / 0.025)))):
         vg = sko.vertex_groups.new(name=gname)
         for i, z in enumerate(zloc):
             w = wfn(z)

@@ -94,8 +94,9 @@ def build_skate():
     }
     # Leisten: (y, halbe Breite, Oberkante) – Ferse hinten (+Y) bis Spitze (-Y)
     # Knöchel liegt bei y = 0 (Gruppenursprung), 17 cm über dem Boden. Ferse 7 cm dahinter, Spitze 20 cm davor.
-    st = [(0.074, 0.020, 0.262), (0.067, 0.036, 0.286), (0.050, 0.042, 0.292), (0.020, 0.044, 0.288),
-          (-0.010, 0.045, 0.272), (-0.040, 0.046, 0.238), (-0.070, 0.048, 0.196), (-0.100, 0.050, 0.166),
+    # Schaft endet knapp über dem Knöchel (Knöchel = 0,17): hinten ~8 cm darüber, vorn tiefer zur Schnürung
+    st = [(0.074, 0.020, 0.226), (0.067, 0.036, 0.244), (0.050, 0.042, 0.250), (0.020, 0.044, 0.247),
+          (-0.010, 0.045, 0.236), (-0.040, 0.046, 0.218), (-0.070, 0.048, 0.196), (-0.100, 0.050, 0.166),
           (-0.130, 0.050, 0.146), (-0.160, 0.046, 0.130), (-0.185, 0.036, 0.119), (-0.200, 0.020, 0.112)]
     z0 = 0.088
     RING = 28
@@ -125,7 +126,7 @@ def build_skate():
     apply_all(boot)
     # Schaftöffnung oben aufschneiden (das Bein steckt im Schuh), Rand als gepolsterter Kragen
     bm = bmesh.new(); bm.from_mesh(boot.data)
-    kill = [f for f in bm.faces if f.calc_center_median().z > 0.262 and f.calc_center_median().y > -0.03 and f.normal.z > 0.3]
+    kill = [f for f in bm.faces if f.calc_center_median().z > 0.214 and f.calc_center_median().y > -0.045 and f.normal.z > 0.3]
     bmesh.ops.delete(bm, geom=kill, context="FACES")
     bnd = [e for e in bm.edges if e.is_boundary]
     # Randschleife ordnen
@@ -184,7 +185,7 @@ def build_skate():
         for k in range(3):
             pts = []; wd = []
             N = 18
-            y_top = -0.05 - 0.028 * k; z_top = 0.215 - 0.02 * k
+            y_top = -0.06 - 0.028 * k; z_top = 0.2 - 0.02 * k
             y_bot = 0.035 - 0.03 * k; z_bot = 0.104
             for i in range(N):
                 u = i / (N - 1)
@@ -195,7 +196,7 @@ def build_skate():
         pts = []
         for i in range(14):
             u = i / 13
-            p, n = hit((s * 0.2, 0.05 - 0.07 * u, 0.262 - 0.03 * u), (-s, 0, 0))
+            p, n = hit((s * 0.2, 0.05 - 0.07 * u, 0.222 - 0.025 * u), (-s, 0, 0))
             if p is not None: pts.append((p, n))
         if len(pts) > 3: parts.append(ribbon("logo", pts, [0.008] * len(pts), M["team"]))
         # dünne Ziernaht über der Sohle
@@ -207,7 +208,7 @@ def build_skate():
         if len(pts) > 3: parts.append(ribbon("seam", pts, [0.0012] * len(pts), M["seam"], 0.0005))
     # Schnürung: Ösen und Kreuzbänder auf der Oberfläche
     lace_parts = []
-    ys = [-0.03 - i * 0.019 for i in range(7)]
+    ys = [-0.052 - i * 0.017 for i in range(6)]
     eyes = []
     for y in ys:
         row = []
@@ -251,7 +252,7 @@ def build_skate():
     bm = bmesh.new(); rows = []
     for i in range(7):
         u = i / 6
-        y = -0.04 - 0.022 * u * u + 0.012 * u; z = 0.21 + 0.115 * u          # hohe Lasche, steht deutlich über den Schaft
+        y = -0.048 - 0.02 * u * u + 0.01 * u; z = 0.195 + 0.075 * u          # Lasche steht nur wenig über den Schaft
         row = []
         for j in range(7):
             v = -1 + 2 * j / 6
