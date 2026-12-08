@@ -84,6 +84,7 @@ var back_k := 0.0         # rückwärts fahren (Verteidiger vor dem Angreifer)
 var cont_k := 0.0         # Abwehr mit Körperkontakt: freie Hand am Rücken/an der Hüfte des Ballführers
 var cont_hp := Vector3.ZERO
 var mark_k := 0.0         # Abwehr ohne Ball: Schläger einhändig flach in der Passlinie
+var one_k := 0.0           # weicher Übergang einhändig <-> beidhändig (vorher sprang die Hand in einem Bild)
 var shield_k := 0.0       # Ballschutz: Gegner dicht am Ballführer -> breit, tief, Rumpf vor
 var rec_k := 0.0          # Annahme: Schläger senkrecht zum Ball
 var give_t := 0.0         # Annahme: kleines Nachgeben nach dem Ballkontakt
@@ -866,10 +867,11 @@ func update_pose(dt: float, now: float) -> void:
 	if not p.is_goalie:
 		one_hand = ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and kk > 0.55 and bd > 4
 		if ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and (cont_k > 0.4 or mark_k > 0.6): one_hand = true
+		if ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and start_k > 0.35 and bd > 3: one_hand = true
 		# Hände vor dem Körper auf Hüfthöhe, Schläger lang nach vorn (Videoanalyse Lloret/OK Liga)
 		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.05; by = 0.02; bz = 0.3
 		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.97 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
-		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
+		if one_k > 0.01: tx = L3(tx, sh_x * 0.4, one_k); ty = L3(ty, hip_y, one_k); tz = L3(tz, -0.3, one_k); bx = L3(bx, 1.05, one_k); bz = L3(bz, 0.12, one_k)
 		if one_hand and mark_k > 0.5:
 			# Passlinie zustellen: Arm locker vor, Kelle flach weit vorn am Boden Richtung Ball
 			var bl2 = clamp(wrap_pi(atan2(-(ball.y - p.y), ball.x - p.x) - yaw), -0.7, 0.7)
@@ -886,6 +888,10 @@ func update_pose(dt: float, now: float) -> void:
 			one_hand = false
 			bx = L3(bx, 1.28, def_k); by = L3(by, 0.0, def_k); bz = L3(bz, 0.08, def_k)
 			tx = L3(tx, sh_x + 0.1, def_k); ty = L3(ty, hip_y + 0.08, def_k); tz = L3(tz, -0.08, def_k)
+		one_k += ((1.0 if one_hand else 0.0) - one_k) * min(1.0, dt * 7.0)
+		# Bremsen: Schläger und Arme nach vorn in Fahrtrichtung als Gegengewicht zum Zurücklehnen
+		if stop > 0.05 and ball.owner != p:
+			bx = L3(bx, 1.2, stop); tx = L3(tx, sh_x + 0.38, stop); ty = L3(ty, hip_y + 0.12, stop)
 		if ctrl_charge and ctype == "wrist" and not (fk > 0.05):
 			# Chafado: Kelle bleibt am Boden und startet hinter dem hinteren Rollschuh, Hände tief auf Kniehöhe
 			bx = L3(bx, -0.5, cw); by = 0.02; bz = L3(bz, ws * 0.42, cw); tx = L3(tx, sh_x + 0.12, cw); ty = L3(ty, hip_y - 0.05, cw); tz = L3(tz, ws * 0.2, cw)
@@ -926,7 +932,7 @@ func update_pose(dt: float, now: float) -> void:
 		if abs(pant) > 0.01: bx = L3(bx, 0.55, abs(pant)); bz = L3(bz, 0.05 * sign(pant), abs(pant))
 		ty = by + tan(PI - stick_lie + 0.05) * Vector2(bx - tx, bz - tz).length()
 	if not p.is_goalie and ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0):
-		bz += h * sin(ph) * 0.06 * A; bx += cos(ph) * 0.04 * A
+		bz += sin(ph) * 0.07 * A; bx += cos(ph) * 0.04 * A; tz += sin(ph) * 0.05 * A * (1.0 - one_k)
 	# Kelle flach am Boden: Schaft steht dann 40° (= 180° - Lie 140°) über dem Boden, die Hände sitzen tief
 	if not p.is_goalie and not (p.tk >= 0):
 		var nw = (1.0 - cw) * (1.0 - min(1.0, swing * 3.0))
@@ -973,14 +979,21 @@ func update_pose(dt: float, now: float) -> void:
 			var dist_ = (want - aw_).length(); var reach_ = len.arm1 + len.arm2
 			var kp = clamp((dist_ - reach_ * 0.8) / (reach_ * 0.5), 0.0, 1.0) * 0.3
 			if kp > 0.0: aim_bone(arm_shoulder, ((aw_ - sw_).normalized() * (1.0 - kp) + (want - sw_).normalized() * kp).normalized())
-			if not is_top and not one_hand:
+			if not is_top and one_k < 0.99:
 				# untere Hand rutscht am Schaft nach oben, bis sie greifbar ist (statt in der Luft zu hängen)
 				var aw2 = _bone_world(arms[i][0]); var d_ = low_d
 				while d_ > 0.25 and (l2w(TT.x - sdir.x * d_, TT.y - sdir.y * d_, TT.z - sdir.z * d_) - aw2).length() > reach_ + 0.07:
 					d_ -= 0.02
 				hp = TT - sdir * d_
-		if one_hand and not is_top:
-			var sw = sin(ph + PI) * 0.35 * A; hp = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
+		if one_k > 0.01 and not is_top:
+			# freier Arm schwingt gegengleich zum Bein (linkes Bein drückt -> linker Arm hinten); beim Antritt kräftiger
+			var sw = sin(ph + PI) * (0.35 + 0.2 * start_k) * A
+			var free = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
+			# rückwärts: Arm seitlich raus zur Balance, kaum Schwung (Profi-1v1-Video)
+			if back_k > 0.01: free = free.lerp(Vector3(sh_x + 0.2, hip_y + 0.28 + sin(ph) * 0.03, s * 0.58), back_k)
+			# bremsen: freier Arm nach vorn-außen
+			if stop > 0.01: free = free.lerp(Vector3(sh_x + 0.4, hip_y + 0.35, s * 0.45), stop)
+			hp = hp.lerp(free, one_k)
 			if cont_k > 0.3:
 				var ch = Vector3(cont_hp.x, cont_hp.y, cont_hp.z)
 				hp = hp.lerp(ch, cont_k)
@@ -991,7 +1004,7 @@ func update_pose(dt: float, now: float) -> void:
 			hp = Vector3(sh_x + L3(0.3, 0.32, kn4), hip_y + L3(0.26, 0.34, kn4), L3(-0.42, -0.5, kn4))      # Fanghand auf Brusthöhe, Ellbogen ~90°
 			if abs(pant) > 0.01: hp = hp.lerp(Vector3(sh_x + 0.3, sh_y + 0.02, -0.4), abs(pant))
 		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
-		if not (one_hand and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
+		if not (one_k > 0.5 and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
 			var g = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
 			g -= sdir * g.dot(sdir)
 			aim_bone(arms[i][2], dir_w(g.x, g.y, g.z).normalized())
@@ -1002,7 +1015,7 @@ func update_pose(dt: float, now: float) -> void:
 		if p.is_goalie and i == 0:
 			if trapper != null: trapper.position = w2l(hp.x + 0.05, hp.y, hp.z - 0.05)
 			_curl(i, 0.28)
-		elif not (one_hand and not is_top) and not (cel > 0.3 and not is_top):
+		elif not (one_k > 0.5 and not is_top) and not (cel > 0.3 and not is_top):
 			var gw = l2w(hp.x, hp.y, hp.z); var sw2 = dir_w(sdir.x, sdir.y, sdir.z).normalized()
 			_grip(i, gw, sw2)
 			# zweiter Durchgang: Handgelenk so versetzen, dass die Handfläche (nicht das Gelenk) am Schaft liegt

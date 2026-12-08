@@ -15,7 +15,7 @@ class Cam extends Node:
 func _cam() -> void:
 	if p == null: return
 	var c: Camera3D = main.cam
-	c.position = Vector3(p.x + 0.3, 0.9, p.y + 4.8); c.look_at(Vector3(p.x + 0.3, 0.7, p.y)); c.fov = 42
+	c.position = Vector3(p.x + 3.6, 1.1, p.y + 3.4); c.look_at(Vector3(p.x, 0.7, p.y)); c.fov = 42
 func _initialize():
 	var a = OS.get_cmdline_user_args(); out = a[0]; if a.size() > 1: rend = a[1] == "1"
 	if a.size() > 2: start_mode = a[2] == "start"; mode = a[2]
@@ -49,6 +49,14 @@ func _process(_dt):
 		var kl = _ang(sk, "LeftUpLeg", "LeftLeg", "LeftFoot")
 		var kr = _ang(sk, "RightUpLeg", "RightLeg", "RightFoot")
 		var hy = rad_to_deg(sk.get_bone_pose_rotation(sk.find_bone("Hips")).get_euler().y)
+		var gp = func(n): return pm.sk.global_transform * sk.get_bone_global_pose(sk.find_bone(n)).origin
+		var hip = gp.call("Hips")
+		var fw = Vector3(1, 0, 0); var rt = Vector3(0, 0, 1)
+		var rel = func(n): var d = gp.call(n) - hip; return Vector2(d.dot(fw), d.dot(rt))
+		var sl = gp.call("RightArm") - gp.call("LeftArm"); var hl = gp.call("RightUpLeg") - gp.call("LeftUpLeg")
+		var syaw = rad_to_deg(atan2(-sl.x, sl.z)); var hyaw = rad_to_deg(atan2(-hl.x, hl.z))
+		var tor = gp.call("Neck") - hip
+		print("CO %d fL=%.2f,%.2f fR=%.2f,%.2f hL=%.2f,%.2f hR=%.2f,%.2f sho=%.1f pel=%.1f torZ=%.2f" % [f, rel.call("LeftFoot").x, rel.call("LeftFoot").y, rel.call("RightFoot").x, rel.call("RightFoot").y, rel.call("LeftHand").x, rel.call("LeftHand").y, rel.call("RightHand").x, rel.call("RightHand").y, syaw, hyaw, tor.dot(rt)])
 		print("ST %d v=%.1f kneeL=%.0f kneeR=%.0f hipYaw=%.1f eff=%.2f start=%.2f stop=%.2f back=%.2f" % [f, sqrt(p.vx * p.vx + p.vy * p.vy), kl, kr, hy, p.effort, pm.start_k, pm.stop, pm.back_k])
 		if rend: root.get_viewport().get_texture().get_image().save_jpg("%s/s%03d.jpg" % [out, f - 100], 0.9)
 	return f >= 160
