@@ -198,6 +198,67 @@ for c in ("jersey", "shorts"):
     push_apart(o, result["body"])
 
 # ---------------------------------------------------------------------------------------------
+# Stofffall: Trikot und Hose sitzen sonst wie aufgemalt. Etwas weiter machen und mit Blenders Stoffsimulation
+# (Polyester: leicht, wenig Biegesteifigkeit) über den Körper fallen lassen; oben (Schultern/Bund) festgehalten.
+# Die Knochengewichte bleiben erhalten (gleiche Punkte), die Kleidung bewegt sich danach weiter mit dem Körper.
+def drape(o, pin_fn, loose_fn, frames=28, mass=0.12, bend=0.15):
+    bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o
+    mw_ = o.matrix_world; mwi_ = mw_.inverted()
+    o.data.calc_normals_split() if hasattr(o.data, "calc_normals_split") else None
+    for v in o.data.vertices:
+        pw = mw_ @ v.co; nw = (mw_.to_3x3() @ v.normal).normalized()
+        v.co = mwi_ @ (pw + nw * loose_fn(pw))
+    pin = o.vertex_groups.new(name="PIN_DRAPE")
+    for v in o.data.vertices:
+        w = pin_fn(mw_ @ v.co)
+        if w > 0: pin.add([v.index], w, "REPLACE")
+    arm_mods = [m for m in o.modifiers if m.type == "ARMATURE"]
+    for m in arm_mods: m.show_viewport = False
+    cl = o.modifiers.new("drape", "CLOTH")
+    st = cl.settings
+    st.quality = 6; st.mass = mass; st.tension_stiffness = 12; st.compression_stiffness = 12
+    st.bending_stiffness = bend; st.vertex_group_mass = "PIN_DRAPE"; st.pin_stiffness = 1.0
+    cl.collision_settings.use_collision = True; cl.collision_settings.distance_min = 0.004
+    cl.collision_settings.use_self_collision = False
+    sc = bpy.context.scene; sc.frame_start = 1; sc.frame_end = frames
+    cl.point_cache.frame_start = 1; cl.point_cache.frame_end = frames
+    for f in range(1, frames + 1): sc.frame_set(f)
+    while o.modifiers[0].name != "drape": bpy.ops.object.modifier_move_up(modifier="drape")
+    bpy.ops.object.modifier_apply(modifier="drape")
+    for m in arm_mods: m.show_viewport = True
+    g_ = o.vertex_groups.get("PIN_DRAPE")
+    if g_ is not None: o.vertex_groups.remove(g_)
+    sc.frame_set(1)
+
+if not GOALIE:
+    bdy = result["body"]
+    bpy.ops.object.select_all(action="DESELECT"); bpy.context.view_layer.objects.active = bdy
+    colm = bdy.modifiers.new("coll", "COLLISION"); colm.settings.thickness_outer = 0.006
+    arm_b = root
+    def bh(n):
+        b = arm_b.data.bones.get("mixamorig:" + n) or arm_b.data.bones.get(n)
+        return arm_b.matrix_world @ b.head_local
+    sh_z = (bh("LeftArm").z + bh("RightArm").z) / 2; hip_z = bh("Hips").z; knee_z = (bh("LeftLeg").z + bh("RightLeg").z) / 2
+    # Trikot: Schulterpartie fest, darunter locker; unten 1–2 cm weiter (fällt über die Hose)
+    drape(result["jersey"], lambda pw: 1.0 if pw.z > sh_z - 0.04 else max(0.0, (pw.z - (sh_z - 0.12)) / 0.08),
+          lambda pw: 0.006 + 0.014 * max(0.0, min(1.0, (sh_z - 0.1 - pw.z) / 0.35)))
+    # Hose: Bund fest, Beine weiter (Hosenbein flattert frei)
+    drape(result["shorts"], lambda pw: 1.0 if pw.z > hip_z - 0.02 else max(0.0, (pw.z - (hip_z - 0.1)) / 0.08),
+          lambda pw: 0.005 + 0.012 * max(0.0, min(1.0, (hip_z - 0.08 - pw.z) / 0.3)), mass=0.15, bend=0.25)
+    bdy.modifiers.remove(colm)
+    # Gewicht fürs Flattern im Spiel (Shader): 0 oben (fest am Körper), 1 am Saum bzw. Hosenbein
+    def hem_color(o, top_z, bot_z):
+        me = o.data; mwh = o.matrix_world
+        ca = me.color_attributes.new("HEM", "FLOAT_COLOR", "POINT")
+        for v in me.vertices:
+            z = (mwh @ v.co).z
+            w = max(0.0, min(1.0, (top_z - z) / max(0.01, top_z - bot_z))) ** 1.5
+            ca.data[v.index].color = (w, w, w, 1.0)
+        me.color_attributes.active_color = ca
+    hem_color(result["jersey"], sh_z - 0.16, hip_z - 0.14)
+    hem_color(result["shorts"], hip_z - 0.1, knee_z + 0.04)
+
+# ---------------------------------------------------------------------------------------------
 # Handschuhe und Knieschoner als Teil der Figur: aus der Körperoberfläche abgeleitet und mit den
 # gleichen Knochengewichten gebunden -> verformen sich exakt mit Fingern und Knie (wie Kleidung).
 import bmesh as _bm
@@ -483,7 +544,11 @@ bpy.ops.object.select_all(action="DESELECT")
 root.select_set(True)
 for o in result.values(): o.select_set(True)
 os.makedirs(os.path.dirname(os.path.abspath(OUT)), exist_ok=True)
-bpy.ops.export_scene.gltf(filepath=OUT, use_selection=True, export_format="GLB", export_yup=True,
-                          export_apply=False, export_skins=True, export_animations=False, export_morph=False,
-                          export_image_format="JPEG", export_jpeg_quality=88)
+_gl = dict(filepath=OUT, use_selection=True, export_format="GLB", export_yup=True,
+           export_apply=False, export_skins=True, export_animations=False, export_morph=False,
+           export_image_format="JPEG", export_jpeg_quality=88)
+try:
+    bpy.ops.export_scene.gltf(**_gl, export_vertex_color="ACTIVE")      # Saum-Gewicht (HEM) für den Stoff-Shader mitnehmen
+except TypeError:
+    bpy.ops.export_scene.gltf(**_gl, export_colors=True)
 print("GESCHRIEBEN", OUT)

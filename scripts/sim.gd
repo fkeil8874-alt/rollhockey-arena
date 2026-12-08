@@ -81,6 +81,8 @@ class P:
 	var pk_t := 0.0
 	var swing_count := 0     # zählt Schüsse (für Animation)
 	var swing_type := "wrist"
+	var wind = null          # Ausholen vor einem KI-Schuss: {t, dur, type, args}
+	var wind_dur := 0.0
 
 class Ball:
 	var x := 20.0
@@ -513,7 +515,7 @@ func do_pass(p, m) -> void:
 	if B != null and B.phase == "Angriff" and randf() < 0.6: p.cut_t = 1.7
 	var lx = m.x + m.vx * 0.35; var ly = m.y + m.vy * 0.35
 	var dx = lx - p.x; var dy = ly - p.y; var d = max(hyp(dx, dy), 0.001)
-	shoot(p, dx / d, dy / d, clamp(7 + d * 1.0, 9.0, 18.0))
+	shoot(p, dx / d, dy / d, clamp(7 + d * 1.0, 9.0, 18.0), "pass")
 	ball.pass_target = m
 
 func switch_player() -> void:
@@ -753,8 +755,10 @@ func ai_shoot(p) -> void:
 	var dx = gx - p.x; var dy = ty - p.y; var l = max(hyp(dx, dy), 0.001)
 	var far = l > 7.5
 	var sp = (DIFF.oppShot[d] if t == 1 else 18) + randf() * 4 + (3 if far else -2)
-	shoot(p, dx / l, dy / l, sp, "slap" if far else "wrist", (0.3 + randf() * 1.6) if far else (1.4 + randf() * 3.2) * 0.8)
-	shots[t] += 1; warn45 = false
+	# Ausholen wie echte Spieler (Videoanalyse: Gewicht aufs hintere Bein, Rumpf eindrehen), dann erst der Schuss
+	var ty_s = "slap" if far else "wrist"
+	p.wind = {"t": 0.0, "dur": 0.36 if far else 0.24, "type": ty_s, "args": [dx / l, dy / l, sp, ty_s, (0.3 + randf() * 1.6) if far else (1.4 + randf() * 3.2) * 0.8]}
+	p.wind_dur = p.wind.dur
 
 ## Indirekter Freistoß: Ball mit einer Berührung weiterspielen (Pass, sonst nach vorn)
 func _fh_play(p) -> void:
@@ -771,6 +775,9 @@ func _fh_play(p) -> void:
 
 func ai_carry(p, dt: float) -> void:
 	var t = p.team; var dir = team_dir(t); var gx = opp_goal_x(t); var gy = H / 2; var d: int = settings.diff
+	if p.wind != null:
+		skate_to(p, p.vx * 0.9, p.vy * 0.9, dt, p.max_s)      # beim Ausholen keine neue Entscheidung
+		return
 	p.hold_time += dt
 	if p == fh_taker:
 		if p.hold_time > 0.5: _fh_play(p)
@@ -926,7 +933,7 @@ func ai_goalie(p, dt: float) -> void:
 		var tt = (p.x - ball.x) / ball.vx
 		var off = ball.y + ball.vy * max(tt, 0.0) - p.y + (randf() - 0.5) * 0.8     # Torwart liest den Schuss nicht perfekt
 		p.bf_dx = 0.0; p.bf_dy = clamp(off, -1.0, 1.0)
-	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (8.0 if shot_in else 2.5))
+	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (3.2 if shot_in else 1.4))      # runter ~0,3 s, wieder hoch ~0,7 s (Videoanalyse Torwarttraining)
 	if ball.owner == null and l < p.r + 0.45 and bsp < 7 and p.pickup_cd <= 0:
 		var ang = (0.0 if dir > 0 else PI) + (randf() - 0.5) * 1.6
 		shoot(p, cos(ang), sin(ang), 12 + randf() * 3); p.pickup_cd = 0.8
@@ -1728,7 +1735,14 @@ func update(dt: float) -> void:
 	if fh_taker != null and ball.owner == fh_taker:
 		fh_taker.hold_time += dt
 		if fh_taker.hold_time > 5.0: _fh_play(fh_taker)
-	for p in players: p.pickup_cd -= dt; p.save_t -= dt
+	for p in players:
+		p.pickup_cd -= dt; p.save_t -= dt
+		if p.wind != null:
+			p.wind.t += dt
+			if ball.owner != p or state != "play": p.wind = null
+			elif p.wind.t >= p.wind.dur:
+				var a = p.wind.args; p.wind = null
+				shoot(p, a[0], a[1], a[2], a[3], a[4]); shots[p.team] += 1; warn45 = false
 	update_sin_bin(dt)
 	update_energy(dt)
 	if charging and ball.owner != controlled: charging = false

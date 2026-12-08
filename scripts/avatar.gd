@@ -223,6 +223,37 @@ void fragment() {
 }
 """
 static var mh_shader: Shader
+static var cloth_shader: Shader
+## Stoff: Polyester-Trikot. Vertex-Farbe R = wie frei der Stoff ist (0 am Körper, 1 am Saum, aus build_human.py).
+## vel = Geschwindigkeit im Modellraum (vom Spiel gesetzt): Saum bleibt hinter der Bewegung zurück und hebt sich etwas,
+## dazu feines Flattern, das mit dem Tempo zunimmt; acc = Beschleunigung (Trägheit beim Antritt/Bremsen).
+const CLOTH_SHADER = """
+shader_type spatial;
+render_mode cull_disabled;
+uniform vec4 albedo : source_color = vec4(1.0);
+uniform sampler2D normal_tex : hint_normal;
+uniform float use_normal = 0.0;
+uniform vec3 vel = vec3(0.0);
+uniform vec3 acc = vec3(0.0);
+uniform float amount = 1.0;
+uniform float phase = 0.0;
+void vertex() {
+	float w = COLOR.r * amount;
+	float sp = length(vel);
+	vec3 drag = -vel * 0.010 - acc * 0.004;
+	drag.y += sp * 0.0035;
+	float t = TIME * (7.0 + sp * 1.2) + phase;
+	vec3 flut = vec3(sin(t + VERTEX.x * 23.0 + VERTEX.z * 17.0), 0.35 * sin(t * 1.3 + VERTEX.x * 31.0), cos(t * 0.9 + VERTEX.z * 21.0 + VERTEX.y * 9.0));
+	VERTEX += (clamp(drag, vec3(-0.06), vec3(0.06)) + flut * (0.0015 + 0.0016 * min(sp, 8.0))) * w;
+}
+void fragment() {
+	ALBEDO = albedo.rgb;
+	ROUGHNESS = 0.8;
+	SPECULAR = 0.3;
+	if (use_normal > 0.5) { NORMAL_MAP = texture(normal_tex, UV).rgb; NORMAL_MAP_DEPTH = 1.0; }
+	BACKLIGHT = vec3(0.05);
+}
+"""
 
 const MH_GK_COUNT := 2
 static func create_mh(parent: Node3D, variant: int, colors: Dictionary, goalie := false) -> Dictionary:
@@ -257,14 +288,28 @@ static func create_mh(parent: Node3D, variant: int, colors: Dictionary, goalie :
 	bm.set_shader_parameter("socks", colors.socks); bm.set_shader_parameter("glove", colors.glove)
 	if colors.get("bare_hands", false): bm.set_shader_parameter("bare_hands", 1.0)
 	body.set_surface_override_material(0, bm)
-	# Trikot und Hose: Stoff mit Falten (Normal-/AO-Map aus MakeHuman), Farbe vom Verein
+	# Trikot und Hose: Stoff mit Falten (Normal-/AO-Map aus MakeHuman), Farbe vom Verein.
+	# Feldspieler: Stoff-Shader – Saum und Hosenbeine schwingen nach (Fahrtwind, Trägheit), oben bleibt der Stoff am Körper.
+	var cloth := []
 	for pn in ["JERSEY", "SHORTS"]:
 		var mi: MeshInstance3D = parts.get(pn)
 		if mi == null: continue
 		var m0 = mi.mesh.surface_get_material(0)
+		var col: Color = colors.jersey if pn == "JERSEY" else colors.shorts
+		if not goalie:
+			if cloth_shader == null:
+				cloth_shader = Shader.new(); cloth_shader.code = CLOTH_SHADER
+			var cm := ShaderMaterial.new(); cm.shader = cloth_shader
+			cm.set_shader_parameter("albedo", col)
+			if m0 is StandardMaterial3D and m0.normal_texture != null:
+				cm.set_shader_parameter("normal_tex", m0.normal_texture); cm.set_shader_parameter("use_normal", 1.0)
+			cm.set_shader_parameter("amount", 1.0 if pn == "JERSEY" else 0.7)
+			mi.set_surface_override_material(0, cm)
+			cloth.append([mi, cm])
+			continue
 		var m: StandardMaterial3D = (m0.duplicate() if m0 is StandardMaterial3D else StandardMaterial3D.new())
 		m.albedo_texture = null
-		m.albedo_color = colors.jersey if pn == "JERSEY" else colors.shorts
+		m.albedo_color = col
 		m.roughness = 0.78; m.metallic = 0.0
 		m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.set_surface_override_material(0, m)
@@ -294,4 +339,4 @@ static func create_mh(parent: Node3D, variant: int, colors: Dictionary, goalie :
 				gi.set_surface_override_material(si, d)
 		if pn.begins_with("GLOVE") and colors.get("bare_hands", false): gi.visible = false
 	var M: Transform3D = model.global_transform.affine_inverse() * sk.global_transform
-	return {"model": model, "sk": sk, "M": M, "mi": body, "body": bm, "parts": parts}
+	return {"model": model, "sk": sk, "M": M, "mi": body, "body": bm, "parts": parts, "cloth": cloth}

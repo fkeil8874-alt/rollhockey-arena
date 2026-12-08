@@ -58,6 +58,11 @@ var swing_type = "wrist"
 var swing_side = 1.0
 var last_swing = 0
 var bf = 0.0
+var glide_k := 0.0
+var cloth := []
+var cl_v := Vector3.ZERO
+var cl_a := Vector3.ZERO
+var half_p := 0.0
 var pant := 0.0          # Torwart: Pantalla (Vorzeichen = Seite, Betrag = wie weit unten)
 var fs = null
 var hip_s = null
@@ -93,6 +98,8 @@ func _ready() -> void:
 	var variant = (p.num * 7 + p.team * 5 + p.name.length())
 	var av = Avatar.create_mh(self, variant, colors, p.is_goalie) if USE_MH else Avatar.create(self, variant % 2, colors)
 	model = av.model; sk = av.sk; MM = av.M; MMi = MM.affine_inverse()
+	cloth = av.get("cloth", [])
+	for c in cloth: c[1].set_shader_parameter("phase", float(p.num) * 1.7)
 	up_s = (MMi.basis * Vector3.UP).normalized()
 	for n in BN:
 		var i = sk.find_bone(n)
@@ -504,12 +511,26 @@ static func wrap_pi(a: float) -> float:
 
 # ---------- Pose je Frame ----------
 func update_pose(dt: float, now: float) -> void:
+	# Stoff: Geschwindigkeit/Beschleunigung in den Modellraum der Kleidung geben (Saum schwingt nach)
+	if not cloth.is_empty() and dt > 0.0:
+		var vw := Vector3(p.vx, 0, p.vy)
+		var aw := (vw - cl_v) / dt
+		cl_v = vw; cl_a = cl_a.lerp(aw, min(1.0, dt * 6.0))
+		var mi0: MeshInstance3D = cloth[0][0]
+		var inv: Basis = mi0.global_transform.basis.orthonormalized().inverse()
+		for c in cloth:
+			c[1].set_shader_parameter("vel", inv * vw)
+			c[1].set_shader_parameter("acc", inv * cl_a.limit_length(12.0))
 	var ball = sim.ball
 	var sp = sim.hyp(p.vx, p.vy); var kk = clamp(sp / 7.0, 0.0, 1.0)
 	var eff = clamp(max(p.effort, kk * 0.45), 0.0, 1.0)
 	var fk = sin((1 - p.fake_t / 0.42) * PI) if p.fake_t > 0 else 0.0
-	var ctrl_charge = (p == sim.controlled and sim.charging and ball.owner == p) or fk > 0.05
-	var cw = fk * 0.85 if fk > 0.05 else (min(1.0, sim.charge_t / sim.CHARGE_T[sim.charge_type]) if ctrl_charge else 0.0)
+	# KI holt vor dem Schuss aus (sim: p.wind) – gleiche Ausholbewegung wie beim eigenen Aufladen
+	var wind_on = p.wind != null and ball.owner == p
+	var ctype = p.wind.type if wind_on else sim.charge_type
+	var ctrl_charge = (p == sim.controlled and sim.charging and ball.owner == p) or fk > 0.05 or wind_on
+	var cw = fk * 0.85 if fk > 0.05 else (min(1.0, sim.charge_t / sim.CHARGE_T[sim.charge_type]) if (ctrl_charge and not wind_on) else 0.0)
+	if wind_on: cw = clamp(p.wind.t / max(0.01, p.wind.dur), 0.0, 1.0) * (1.0 if ctype == "slap" else 0.8)
 	if p.swing_count != last_swing:
 		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type; swing_side = -1.0 if p.carry < -0.15 else 1.0
 	var stopping = not p.is_goalie and p.brake > 0.45 and sp > 2.2
@@ -540,6 +561,7 @@ func update_pose(dt: float, now: float) -> void:
 	for n in BN: sk.set_bone_pose_rotation(B[n], rq[n])
 	for fi in finger_rest: sk.set_bone_pose_rotation(fi[0], fi[1])
 	var glide = not p.is_goalie and eff < 0.2 and sp > 1
+	glide_k += ((1.0 if glide and ball.owner != p else 0.0) - glide_k) * min(1.0, dt * 3.0)
 	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
 	amp += (amp_t - amp) * min(1.0, dt * 5)
 	# Antritt aus dem Stand: Laufen auf den Stoppern (kurze, schnelle Schritte, Spitzen nach außen, Fersen hoch)
@@ -588,10 +610,15 @@ func update_pose(dt: float, now: float) -> void:
 				# inneres Bein: zweiter Abdruck unter dem Körper hindurch nach außen
 				var u = phase / 0.62
 				fz = L3(fz, -s * 0.22, sin(u * PI * 0.5) * turn * 0.85); fx = L3(fx, -0.05, turn * 0.5)
-			fx = L3(fx, 0.3 if s < 0 else -0.25, stop); fz = L3(fz, s * 0.32, stop)
+			# Seitbremsung (Lehrunterlage): Schuhe parallel, 10–15 cm auseinander, alle acht Rollen am Boden
+			fx = L3(fx, 0.12 if s < 0 else -0.1, stop); fz = L3(fz, s * 0.17, stop); fy *= 1.0 - stop
 			var st = max(cw, swing)
 			if st > 0:
 				fx = L3(fx, 0.32 if s < 0 else -0.22, st); fz = L3(fz, -0.28 if s < 0 else 0.3, st); fy *= 1 - st
+			# Gleiten (Videoanalyse): ~90 % Gewicht auf dem vorderen Bein, das andere locker leicht dahinter
+			if glide_k > 0.01:
+				var lead = 1.0 if (s > 0) == (p.num % 2 == 0) else -1.0
+				fx += glide_k * (0.1 if lead > 0 else -0.14); fz = L3(fz, s * 0.12, glide_k)
 			feet.append([fx, 0.17 + fy, fz])
 		if fs == null: fs = [feet[0].duplicate(), feet[1].duplicate()]
 		var kf = min(1.0, dt * (20.0 if swing > 0 or ctrl_charge else 16.0))
@@ -612,6 +639,7 @@ func update_pose(dt: float, now: float) -> void:
 		var lat = p.bf_dx * sin(yaw) + p.bf_dy * cos(yaw)
 		var pant_t = sign(lat) * bf if (bf > 0.05 and abs(lat) > 0.3) else 0.0
 		pant += (pant_t - pant) * min(1.0, dt * 14.0)
+		half_p += ((1.0 if abs(lat) < 0.65 else 0.0) - half_p) * min(1.0, dt * 10.0)
 		var pk = abs(pant); var sd = sign(pant) if pk > 0.01 else 1.0
 		var kn = bf * (1.0 - pk)
 		var idle_g = sin(now * 1.7 + p.num) * 0.012
@@ -620,7 +648,9 @@ func update_pose(dt: float, now: float) -> void:
 			var s = -1.0 if i == 0 else 1.0
 			var st = [0.06, 0.17, s * 0.27]
 			var kd = [-0.2, 0.15, s * 0.45]
+			# Pantalla: beide Beine zur Seite gestapelt; "Pantalla mitja" (Schuss nicht ganz außen): hinteres Bein kniet unter dem Körper
 			var pt = [0.12, 0.13, sd * 0.95] if s == sd else [0.02, 0.38, sd * 0.88]
+			if s != sd: pt = [L3(pt[0], -0.22, half_p), L3(pt[1], 0.15, half_p), L3(pt[2], -sd * 0.18, half_p)]
 			var f = []
 			for j in 3: f.append(L3(L3(st[j], kd[j], kn), pt[j], pk))
 			feet.append(f)
@@ -723,7 +753,7 @@ func update_pose(dt: float, now: float) -> void:
 			one_hand = false
 			bx = L3(bx, 1.28, def_k); by = L3(by, 0.0, def_k); bz = L3(bz, 0.08, def_k)
 			tx = L3(tx, sh_x + 0.1, def_k); ty = L3(ty, hip_y + 0.08, def_k); tz = L3(tz, -0.08, def_k)
-		if ctrl_charge and sim.charge_type == "wrist" and not (fk > 0.05):
+		if ctrl_charge and ctype == "wrist" and not (fk > 0.05):
 			bx = L3(bx, -0.42, cw); bz = L3(bz, ws * 0.5, cw); tx = L3(tx, sh_x + 0.02, cw); ty = L3(ty, hip_y + 0.32, cw); tz = L3(tz, ws * 0.05, cw)
 		elif ctrl_charge:
 			var wr = min(1.0, cw / 0.3); var sl2 = clamp((cw - 0.3) / 0.7, 0.0, 1.0)
@@ -732,7 +762,12 @@ func update_pose(dt: float, now: float) -> void:
 				bx = L3(bx, -0.5, sl2); by = L3(by, min(1.3, sh_y - 0.05), sl2); bz = L3(bz, ws * 0.55, sl2); ty = L3(ty, hip_y + 0.5, sl2); tz = L3(tz, ws * 0.12, sl2)
 		if swing > 0:
 			var f = sin(min(1.0, swing) * PI * 0.5); var slap = swing_type == "slap"
-			bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y) if slap else 0.8, f); bz = L3(bz, -ws * (0.35 if slap else 0.2), f)
+			if swing_type == "pass":
+				# Pass: kurzer, flacher Durchzug, Kelle zeigt danach auf den Mitspieler (Kelle bleibt tief)
+				bx = L3(bx, 1.12, f); by = L3(by, 0.22, f); bz = L3(bz, -ws * 0.1, f)
+			else:
+				# Schuss: Durchschwung hoch – Handgelenkschuss bis Schulterhöhe, Schlagschuss darüber
+				bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y) if slap else min(1.1, sh_y - 0.2), f); bz = L3(bz, -ws * (0.35 if slap else 0.22), f)
 		if p.tk >= 0:
 			var u = min(1.0, p.tk / sim.TK[p.tk_kind].dur)
 			if p.tk_kind == "poke":
@@ -787,7 +822,7 @@ func update_pose(dt: float, now: float) -> void:
 		if p.is_goalie and i == 0:
 			# Fanghand offen neben dem Körper, Handfläche zum Schützen; bei der Pantalla hoch (obere Ecke)
 			var kn4 = bf * (1.0 - abs(pant))
-			hp = Vector3(sh_x + L3(0.3, 0.32, kn4), hip_y + L3(0.1, 0.28, kn4), L3(-0.44, -0.52, kn4))
+			hp = Vector3(sh_x + L3(0.3, 0.32, kn4), hip_y + L3(0.26, 0.34, kn4), L3(-0.42, -0.5, kn4))      # Fanghand auf Brusthöhe, Ellbogen ~90°
 			if abs(pant) > 0.01: hp = hp.lerp(Vector3(sh_x + 0.3, sh_y + 0.02, -0.4), abs(pant))
 		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
 		if not (one_hand and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
