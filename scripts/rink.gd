@@ -323,13 +323,14 @@ func _goal(side: int) -> void:
 	var gx := GL if side == 0 else W - GL
 	var back := -1.0 if side == 0 else 1.0
 	var post := _mat("#e11d48", 0.3)
-	var net := StandardMaterial3D.new()
-	net.albedo_texture = _net_tex()
-	net.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	net.alpha_scissor_threshold = 0.5
-	net.cull_mode = BaseMaterial3D.CULL_DISABLED
-	net.uv1_triplanar = true
-	net.uv1_scale = Vector3(6, 6, 6)
+	var net := ShaderMaterial.new()
+	if _net_shader == null:
+		_net_shader = Shader.new(); _net_shader.code = NET_SHADER_CODE
+	net.shader = _net_shader
+	net.set_shader_parameter("net_tex", _net_tex())
+	net.set_shader_parameter("hit_pos", Vector3(gx + back * GOAL_D, 0.3, H / 2))
+	net.set_shader_parameter("hit_t", 99.0)
+	nets[side] = net
 	var r := 0.04
 	for zz in [H / 2 - GOAL_W / 2, H / 2 + GOAL_W / 2]:
 		_cyl(Vector3(gx, GOAL_H / 2, zz), r, GOAL_H, Vector3.ZERO, post)
@@ -338,17 +339,75 @@ func _goal(side: int) -> void:
 	_cyl(Vector3(gx, GOAL_H, H / 2), r, GOAL_W, Vector3(90, 0, 0), post)
 	_cyl(Vector3(gx + back * GOAL_D, GOAL_H / 2, H / 2 - GOAL_W / 2), r * 0.6, GOAL_H, Vector3.ZERO, post)
 	_cyl(Vector3(gx + back * GOAL_D, GOAL_H / 2, H / 2 + GOAL_W / 2), r * 0.6, GOAL_H, Vector3.ZERO, post)
+	# Netz als fein unterteilte Flächen: der Shader beult es bei Treffern aus und lässt es nachschwingen (Stoffnetz)
 	var parts := [
-		[Vector3(gx + back * GOAL_D, GOAL_H / 2, H / 2), Vector3(0.01, GOAL_H, GOAL_W)],
-		[Vector3(gx + back * GOAL_D / 2, GOAL_H / 2, H / 2 - GOAL_W / 2), Vector3(GOAL_D, GOAL_H, 0.01)],
-		[Vector3(gx + back * GOAL_D / 2, GOAL_H / 2, H / 2 + GOAL_W / 2), Vector3(GOAL_D, GOAL_H, 0.01)],
-		[Vector3(gx + back * GOAL_D / 2, GOAL_H, H / 2), Vector3(GOAL_D, 0.01, GOAL_W)],
+		[Vector3(gx + back * GOAL_D, GOAL_H / 2, H / 2), Vector2(GOAL_H, GOAL_W), Vector3(0, 0, 90), Vector2i(11, 18)],
+		[Vector3(gx + back * GOAL_D / 2, GOAL_H / 2, H / 2 - GOAL_W / 2), Vector2(GOAL_D, GOAL_H), Vector3(90, 0, 0), Vector2i(10, 11)],
+		[Vector3(gx + back * GOAL_D / 2, GOAL_H / 2, H / 2 + GOAL_W / 2), Vector2(GOAL_D, GOAL_H), Vector3(90, 0, 0), Vector2i(10, 11)],
+		[Vector3(gx + back * GOAL_D / 2, GOAL_H, H / 2), Vector2(GOAL_D, GOAL_W), Vector3.ZERO, Vector2i(10, 18)],
 	]
 	for p in parts:
-		var mi := MeshInstance3D.new(); var bm := BoxMesh.new(); bm.size = p[1]
-		mi.mesh = bm; mi.material_override = net; mi.position = p[0]
+		var mi := MeshInstance3D.new(); var pm := PlaneMesh.new(); pm.size = p[1]
+		pm.subdivide_width = p[3].x; pm.subdivide_depth = p[3].y
+		mi.mesh = pm; mi.material_override = net; mi.position = p[0]; mi.rotation_degrees = p[2]
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.extra_cull_margin = 0.6
 		add_child(mi)
+
+## Ball schlägt ins Netz ein: pos = Treffpunkt, dir = Flugrichtung, amp = Stärke (m)
+func net_hit(side: int, pos: Vector3, dir: Vector3, amp: float) -> void:
+	var m = nets.get(side)
+	if m == null: return
+	m.set_shader_parameter("hit_pos", pos); m.set_shader_parameter("hit_dir", dir.normalized())
+	m.set_shader_parameter("hit_amp", amp); m.set_shader_parameter("hit_t", 0.0)
+	net_t[side] = 0.0
+
+func net_tick(dt: float) -> void:
+	for side in net_t:
+		net_t[side] += dt
+		if net_t[side] < 4.0: nets[side].set_shader_parameter("hit_t", net_t[side])
+
+const NET_SHADER_CODE := """
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque;
+uniform sampler2D net_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform vec3 hit_pos = vec3(0.0);
+uniform vec3 hit_dir = vec3(1.0, 0.0, 0.0);
+uniform float hit_amp = 0.0;
+uniform float hit_t = 99.0;
+varying vec3 wp;
+varying vec3 wn;
+void vertex() {
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	vec3 n = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	wp = w; wn = n;
+	// Rand am Rahmen fest, Mitte frei
+	float edge = sqrt(max(sin(3.14159 * UV.x) * sin(3.14159 * UV.y), 0.0));
+	// leichtes Hängen und Atmen im Hallenzug
+	float sway = sin(TIME * 1.3 + w.x * 2.1 + w.z * 1.7) * 0.006 + sin(TIME * 2.7 + w.y * 4.0) * 0.003;
+	vec3 d = n * sway * edge;
+	d.y -= 0.012 * edge;
+	// Einschlag: Beule um den Treffpunkt, gedämpftes Nachschwingen, Welle läuft nach außen
+	float r = distance(w, hit_pos);
+	float env = exp(-hit_t * 3.2);
+	float wave = cos(hit_t * 17.0 - r * 9.0);
+	float fall = exp(-r * r / 0.12) + 0.4 * exp(-r * r / 0.6);
+	float push = dot(hit_dir, n);
+	d += n * push * hit_amp * env * wave * fall * edge;
+	VERTEX += (inverse(MODEL_MATRIX) * vec4(d, 0.0)).xyz;
+}
+void fragment() {
+	vec3 a = abs(wn);
+	vec2 uv = a.x > a.y && a.x > a.z ? wp.zy : (a.y > a.z ? wp.xz : wp.xy);
+	vec4 c = texture(net_tex, uv * 6.0);
+	if (c.a < 0.5) discard;
+	ALBEDO = c.rgb;
+	ROUGHNESS = 0.9;
+}
+"""
+static var _net_shader: Shader = null
+var nets := {}
+var net_t := {}
 
 func _net_tex() -> ImageTexture:
 	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)

@@ -16,6 +16,11 @@ var models = {}            # sim.P -> PlayerModel
 var ball_mesh: MeshInstance3D
 var ball_shadow: MeshInstance3D
 var ring: MeshInstance3D
+var head_arrow: MeshInstance3D     # Pfeil über dem gesteuerten Spieler
+var aim_arrow: MeshInstance3D      # Zielpfeil am Boden (Schuss- bzw. Passrichtung)
+var aim_mat: StandardMaterial3D
+var net_prev := Vector3.ZERO
+var net_pv := Vector3.ZERO
 var cam: Camera3D
 var touch
 var ui
@@ -98,6 +103,30 @@ func _build_ball() -> void:
 	ring.material_override = rm
 	ring.scale = Vector3(1, 0.05, 1)
 	add_child(ring)
+	# Pfeil über dem Kopf: Neon-Gelb, zeigt nach unten, wippt leicht
+	head_arrow = MeshInstance3D.new()
+	var cm = CylinderMesh.new(); cm.top_radius = 0.3; cm.bottom_radius = 0.0; cm.height = 0.5; cm.radial_segments = 4; cm.rings = 1
+	head_arrow.mesh = cm
+	var hm = StandardMaterial3D.new(); hm.albedo_color = Color("#d4ff00"); hm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hm.no_depth_test = true; hm.render_priority = 2
+	head_arrow.material_override = hm
+	head_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(head_arrow)
+	# Zielpfeil: flacher Pfeil am Boden, Länge 1 m in +X, wird gedreht und gestreckt
+	aim_arrow = MeshInstance3D.new()
+	var st = SurfaceTool.new(); st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pts = [Vector2(0.0, -0.09), Vector2(0.8, -0.09), Vector2(0.8, -0.26), Vector2(1.0, 0.0), Vector2(0.8, 0.26), Vector2(0.8, 0.09), Vector2(0.0, 0.09)]
+	var tris = [[0, 1, 5], [0, 5, 6], [2, 3, 4]]
+	for t in tris:
+		for i in t:
+			st.set_uv(Vector2(pts[i].x, 0)); st.add_vertex(Vector3(pts[i].x, 0, pts[i].y))
+	aim_arrow.mesh = st.commit()
+	aim_mat = StandardMaterial3D.new(); aim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	aim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; aim_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	aim_mat.albedo_color = Color(1, 1, 1, 0.7); aim_mat.no_depth_test = true; aim_mat.render_priority = 1
+	aim_arrow.material_override = aim_mat
+	aim_arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(aim_arrow)
 
 # ---------- Eingabe ----------
 static func _ensure_inputs() -> void:
@@ -114,7 +143,8 @@ func _unhandled_input(e: InputEvent) -> void:
 	for a in ["slap", "wrist"]:
 		if e.is_action_pressed(a): sim.on_shoot_down(a)
 		elif e.is_action_released(a): sim.on_shoot_up(a)
-	if e.is_action_pressed("pass"): sim.on_pass()
+	if e.is_action_pressed("pass"): sim.on_pass_down()
+	elif e.is_action_released("pass"): sim.on_pass_up()
 	if e.is_action_pressed("trick"): sim.on_trick()
 	if e.is_action_pressed("pause") and sim.state != "menu": ui.toggle_pause()
 
@@ -127,7 +157,8 @@ func _on_button(name: String, down: bool) -> void:
 			if down: sim.on_shoot_down(name)
 			else: sim.on_shoot_up(name)
 		"pass":
-			if down: sim.on_pass()
+			if down: sim.on_pass_down()
+			else: sim.on_pass_up()
 		"trick":
 			if down: sim.on_trick()
 
@@ -305,8 +336,12 @@ func _render(dt: float) -> void:
 	ball_mesh.position = bpos
 	ball_shadow.position = Vector3(b.x + 0.04, 0.003, b.y + 0.03)
 	var c = sim.controlled
-	ring.visible = c != null and sim.state != "menu"
-	if ring.visible: ring.position = Vector3(c.x, 0.01, c.y)
+	ring.visible = false
+	head_arrow.visible = c != null and sim.state != "menu" and replay == null
+	if head_arrow.visible:
+		head_arrow.position = Vector3(c.x, 2.55 + 0.08 * sin(Time.get_ticks_msec() * 0.006), c.y)
+	_update_aim(c)
+	_net_check(bpos, dt)
 	# TV-Kamera
 	var target = Vector3(b.x, 0, b.y)
 	if b.owner != null: target = Vector3(b.owner.x + b.owner.vx * 0.3, 0, b.owner.y + b.owner.vy * 0.3)
@@ -329,6 +364,47 @@ func _render(dt: float) -> void:
 		look_at = Vector3(sim.W / 2 + cos(a + 0.9) * 4.0, 0.6, sim.H / 2 + sin(a + 0.9) * 3.0)
 	cam.cull_mask = 0xFFFFF if sim.state == "menu" else (0xFFFFF & ~2)
 	cam.look_at(look_at)
+
+## Zielpfeil: mit Ball am Schläger zeigt er, wohin Schuss (inkl. Zielhilfe) bzw. Pass geht; beim Aufladen wächst er
+func _update_aim(c) -> void:
+	var show = c != null and replay == null and sim.state == "play" and sim.ball.owner == c
+	aim_arrow.visible = show
+	if not show: return
+	var dir := Vector2.ZERO; var col := Color("#d4ff00"); var len := 2.6
+	var k = clamp(sim.charge_t / sim.CHARGE_T.get(sim.charge_type, 1.0), 0.0, 1.0) if sim.charging else 0.0
+	if sim.charging and sim.charge_type == "pass":
+		var m = sim.pass_pick(c)
+		if m == null: aim_arrow.visible = false; return
+		var v = Vector2(m.x - c.x, m.y - c.y); len = clamp(v.length() * (0.45 + 0.55 * k), 1.2, v.length()); dir = v.normalized()
+		col = Color("#5ad1ff")
+	else:
+		var a = sim.shot_aim(c); dir = Vector2(a.x, a.y).normalized()
+		var g = Vector2(sim.opp_goal_x(c.team) - c.x, sim.H / 2 - c.y).length()
+		if sim.charging and sim.charge_type == "wrist": col = Color("#ffffff")
+		if a.z > 0.5:
+			len = clamp(g * (0.45 + 0.55 * k), 2.4, g)    # aufs Tor: Pfeil reicht beim Aufladen bis ans Tor
+			if not sim.charging: col = col.lerp(Color("#22c55e"), 0.45)
+		else: len = 2.0 + 3.0 * k
+	if dir.length() < 0.01: aim_arrow.visible = false; return
+	aim_mat.albedo_color = Color(col.r, col.g, col.b, 0.55 + 0.35 * k)
+	aim_arrow.position = Vector3(c.x + dir.x * 0.45, 0.015, c.y + dir.y * 0.45)
+	aim_arrow.rotation = Vector3(0, -atan2(dir.y, dir.x), 0)
+	aim_arrow.scale = Vector3(len, 1, 1 + 0.6 * k)
+
+## Ball prallt im Tor ab -> Netz beult aus (Richtungswechsel innerhalb des Torkastens)
+func _net_check(bpos: Vector3, dt: float) -> void:
+	rink.net_tick(dt)
+	if dt <= 0: return
+	var v = (bpos - net_prev) / dt
+	var jumped = v.length() > 60.0    # Teleport (Anstoß, Replay-Schnitt)
+	for side in [0, 1]:
+		var gx = sim.GL if side == 0 else sim.W - sim.GL
+		var back = -1.0 if side == 0 else 1.0
+		var inside = (bpos.x - gx) * back > -0.15 and (bpos.x - gx) * back < sim.GD + 0.25 and abs(bpos.z - sim.H / 2) < sim.GW / 2 + 0.25 and bpos.y < sim.GH + 0.2
+		if inside and not jumped and net_pv.length() > 2.5 and v.dot(net_pv) < net_pv.length_squared() * 0.4:
+			rink.net_hit(side, bpos, net_pv, clamp(net_pv.length() * 0.014, 0.06, 0.3))
+	net_prev = bpos
+	net_pv = v if not jumped else Vector3.ZERO
 
 func _nearest_ref(x: float, y: float):
 	return refs[0] if Vector2(x, y).distance_to(refs[0].pos) <= Vector2(x, y).distance_to(refs[1].pos) else refs[1]

@@ -92,3 +92,40 @@ func _draw() -> void:
 			var col = Color.WHITE if full else b.col.lightened(0.3)
 			var wdt = 9.0 if not full else 9.0 + 3.0 * sin(Time.get_ticks_msec() * 0.03)
 			draw_arc(b.pos, b.r + 12, -PI / 2, -PI / 2 + TAU * charge, 64, col, wdt, true)
+	_draw_charge_bar(font)
+
+## Kraftbalken unten in der Mitte: zeigt beim Halten von PASS / SCHLENZEN / SCHUSS, wie hart es wird
+func _draw_charge_bar(font) -> void:
+	if charge < 0: return
+	var u = clamp(size.y / 720.0, 0.6, 1.4)
+	var w = 430.0 * u; var h = 26.0 * u
+	var r = Rect2(Vector2(size.x / 2 - w / 2, size.y - 64.0 * u), Vector2(w, h))
+	var names = {"pass": "PASS", "wrist": "SCHLENZER", "slap": "SCHUSS"}
+	var cols = {"pass": Color("#5ad1ff"), "wrist": Color("#ffffff"), "slap": Color("#d4ff00")}
+	var col: Color = cols.get(charge_btn, Color.WHITE)
+	var full = charge >= 0.999
+	draw_rect(r.grow(4 * u), Color(0.02, 0.03, 0.06, 0.78))
+	# Füllung: von gedämpft zu kräftig, voll = pulsierend weiß-rot
+	var fill = Rect2(r.position, Vector2(w * charge, h))
+	var c0 = col.darkened(0.45)
+	var steps = 24
+	for i in steps:
+		var a = float(i) / steps; var b = float(i + 1) / steps
+		if a >= charge: break
+		var seg = Rect2(r.position + Vector2(w * a, 0), Vector2(w * (min(b, charge) - a), h))
+		var cc = c0.lerp(col, a)
+		if a > 0.85: cc = cc.lerp(Color("#ff3b30"), (a - 0.85) / 0.15 * 0.8)
+		draw_rect(seg, cc)
+	if full:
+		var pulse = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.03)
+		draw_rect(fill, Color(1, 1, 1, 0.25 + 0.35 * pulse))
+	# Marken bei 1/3 und 2/3 (weich / mittel / hart)
+	for t in [1.0 / 3.0, 2.0 / 3.0]:
+		draw_line(r.position + Vector2(w * t, 0), r.position + Vector2(w * t, h), Color(0, 0, 0, 0.6), 2.0 * u)
+	draw_rect(r, Color(1, 1, 1, 0.85), false, 2.0 * u)
+	var fs = int(22 * u)
+	var label = names.get(charge_btn, "")
+	draw_string(font, r.position + Vector2(0, -8 * u), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+	var pct = "MAX" if full else "%d%%" % roundi(charge * 100)
+	var pw = font.get_string_size(pct, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	draw_string(font, r.position + Vector2(w - pw, -8 * u), pct, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color.WHITE)

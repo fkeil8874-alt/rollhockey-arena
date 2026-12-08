@@ -41,6 +41,7 @@ var MMi := Transform3D()
 var up_s := Vector3.UP
 var head_up_l := Vector3.UP
 var head_lat_l := Vector3.RIGHT
+var lat_s := Vector3.RIGHT
 var hips_m := Vector3.ZERO
 var hip_scale := 1.0
 var pads = []
@@ -113,6 +114,7 @@ func _ready() -> void:
 	var hb = sk.get_bone_global_rest(B.Head).basis.orthonormalized().inverse()
 	head_up_l = (hb * up_s).normalized()
 	head_lat_l = (hb * (MMi.basis * Vector3.RIGHT)).normalized()
+	lat_s = (MMi.basis * Vector3.RIGHT).normalized()
 	len = {"leg1": _rest_dist("LeftUpLeg", "LeftLeg"), "leg2": _rest_dist("LeftLeg", "LeftFoot"), "arm1": _rest_dist("LeftArm", "LeftForeArm"), "arm2": _rest_dist("LeftForeArm", "LeftHand")}
 	_init_hands()
 	_init_feet()
@@ -682,12 +684,18 @@ func update_pose(dt: float, now: float) -> void:
 	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z))
 	if not p.is_goalie:
 		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
-		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, sin(ph) * 0.22 * A) * rq.Hips)
+		# Rücken wie bei echten Spielern: die Vorlage kommt aus der Hüfte (Becken kippt nach vorn), der Rücken bleibt
+		# lang und fast gerade, Brust offen, Kopf hoch. Vorher bog sich nur die Wirbelsäule -> Rundrücken/Buckel.
+		var tilt = clamp(lean * 0.62, 0.0, 0.75)
+		sk.set_bone_pose_rotation(B.Hips, Quaternion(lat_s, tilt) * Quaternion(up_s, sin(ph) * 0.22 * A) * rq.Hips)
 	elif abs(pant) > 0.01:
 		# Pantalla: Becken dreht zur Seite, auf die die Beine fallen; Oberkörper bleibt zum Schützen
 		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, PANT_YAW * pant) * rq.Hips)
 	var sl = func(f): return dir_w(sin(lean * f), cos(lean * f), sin(roll) * f * 1.3)
-	aim_bone("Spine", sl.call(0.45)); aim_bone("Spine1", sl.call(0.8)); aim_bone("Spine2", sl.call(1.0)); aim_bone("Neck", sl.call(0.15))
+	if p.is_goalie:
+		aim_bone("Spine", sl.call(0.45)); aim_bone("Spine1", sl.call(0.8)); aim_bone("Spine2", sl.call(1.0)); aim_bone("Neck", sl.call(0.15))
+	else:
+		aim_bone("Spine", sl.call(0.82)); aim_bone("Spine1", sl.call(0.94)); aim_bone("Spine2", sl.call(1.04)); aim_bone("Neck", sl.call(0.62))
 	var breathe = sin(now * 2.1 + p.num) * 0.02
 	# Schultern gegen das Becken (Gegenrotation), dazu Atmen und kleine Gewichtswechsel im Stand
 	_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.2 * A + breathe)
@@ -706,6 +714,7 @@ func update_pose(dt: float, now: float) -> void:
 	look += (lk - look) * min(1.0, dt * 6)
 	_post_rot("Neck", cdir["Neck"], look * 0.15)
 	_post_rot("Head", head_up_l, look * 0.8)
+	if not p.is_goalie: _post_rot("Head", head_lat_l, -0.42 * lean)      # Blick nach vorn statt auf den Boden
 	if cel < 0: _post_rot("Head", head_lat_l, 0.35 * (-cel))
 	# Beine (IK)
 	var legs = [["LeftUpLeg", "LeftLeg", "LeftFoot"], ["RightUpLeg", "RightLeg", "RightFoot"]]

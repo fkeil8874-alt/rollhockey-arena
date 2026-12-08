@@ -14,7 +14,7 @@ const GD := 0.92      # Tortiefe
 const GH := 1.05      # Torhöhe
 const BR := 0.05      # Ball-Radius in der Simulation (etwas größer als echt, für stabile Kollision)
 const TK = {"poke": {"dur": 0.34, "cd": 0.6}, "sweep": {"dur": 0.42, "cd": 0.75}}
-const CHARGE_T = {"slap": 1.0, "wrist": 0.8}
+const CHARGE_T = {"slap": 1.0, "wrist": 0.8, "pass": 0.7}
 const DIFF = {"oppSpeed": [5.9, 6.7, 7.4], "oppErr": [0.95, 0.6, 0.32], "oppShot": [15, 18, 21], "oppGk": [3.6, 4.7, 5.8], "oppReact": [4.0, 6.5, 9.5], "shootRate": [0.9, 1.3, 1.8]}
 const TRICK_NAMES = {"fake": "SCHUSSFINTE!", "drag": "ZIEHER!", "spin": "PIROUETTE!", "tunnel": "TUNNEL!", "chip": "LUPFER!", "wrap": "BAUERNTRICK!"}
 
@@ -283,11 +283,22 @@ func on_shoot_up(type: String) -> void:
 		else: user_shoot(c, type)
 
 func on_pass() -> void:
+	on_pass_down(); on_pass_up()
+
+## Pass halten = aufladen (härter, weiter), kurz tippen = Standardpass
+func on_pass_down() -> void:
 	if state != "play" or controlled == null: return
 	if ball.owner == controlled and controlled == pk_shooter:
 		emit_popup(controlled.x, controlled.y, "KEIN PASS BEIM STRAFSTOSS", "#facc15"); return
-	if ball.owner == controlled: user_pass()
+	if ball.owner == controlled:
+		if not charging: charging = true; charge_t = 0; charge_type = "pass"
 	else: switch_player()
+
+func on_pass_up() -> void:
+	if not charging or charge_type != "pass": return
+	charging = false
+	if state == "play" and ball.owner == controlled:
+		user_pass(min(1.0, charge_t / CHARGE_T["pass"]) if charge_t >= 0.15 else -1.0)
 
 func on_trick() -> void:
 	if state == "play" and controlled != null and ball.owner == controlled: do_trick(controlled, "auto")
@@ -474,17 +485,38 @@ func pressure_on(p) -> float:
 
 func is_backhand(p) -> bool: return p.carry < -0.15
 
-func user_shoot(c: float, type: String, ot := 0.0) -> void:
-	var p = controlled
+## Schussrichtung inkl. Zielhilfe – dieselbe Rechnung zeigt der Zielpfeil an. z = 1, wenn die Richtung aufs Tor geht
+func shot_aim(p) -> Vector3:
 	var dx = p.fx; var dy = p.fy
 	var mi := move_input()
 	if mi.m > 0.2: dx = mi.x / mi.m; dy = mi.y / mi.m
 	var t = p.team; var gx = opp_goal_x(t); var gy = H / 2; var dir = team_dir(t)
+	var on_goal := 0.0
 	if dx * dir > 0.25 and (gx - p.x) * dir > 0.5 and (gx - p.x) * dir < 22:
 		var tt = (gx - p.x) / dx; var y_hit = p.y + dy * tt
 		if abs(y_hit - gy) < GW * 1.6:   # Zielhilfe aufs Tor
 			var yT = clamp(y_hit, gy - GW / 2 + 0.22, gy + GW / 2 - 0.22)
 			var ax = gx - p.x; var ay = yT - p.y; var al = hyp(ax, ay); dx = ax / al; dy = ay / al
+			on_goal = 1.0
+	return Vector3(dx, dy, on_goal)
+
+## Wen der Pass gerade treffen würde (für den Pfeil und user_pass)
+func pass_pick(p):
+	var fx = p.fx; var fy = p.fy
+	var mi := move_input()
+	if mi.m > 0.25: fx = mi.x / mi.m; fy = mi.y / mi.m
+	var best = null; var bs := -9.0
+	for m in players:
+		if m.team != p.team or m.is_goalie or m == p: continue
+		var dx = m.x - p.x; var dy = m.y - p.y; var d = max(hyp(dx, dy), 0.001)
+		var s = (dx * fx + dy * fy) / d - d * 0.012
+		if s > bs: bs = s; best = m
+	return best
+
+func user_shoot(c: float, type: String, ot := 0.0) -> void:
+	var p = controlled
+	var t = p.team
+	var aim := shot_aim(p); var dx = aim.x; var dy = aim.y
 	var slap = type == "slap"; var bh = is_backhand(p)
 	var pr = pressure_on(p)
 	var spd = ((13 + 15 * c if slap else 9 + 12 * c) * (0.82 if bh else 1.0) + (min(5.0, ot * 0.3) if ot > 0 else 0.0)) * (1 - 0.12 * pr)
@@ -498,24 +530,21 @@ func user_shoot(c: float, type: String, ot := 0.0) -> void:
 	shoot(p, ndx, ndy, spd, "slap" if slap else "wrist", vh); shots[t] += 1; warn45 = false
 	if c > 0.6: emit_popup(p.x, p.y, str(roundi(spd * 3.6)) + " km/h", "#ffd60a" if slap else "#4cc9f0")
 
-func user_pass() -> void:
-	var p = controlled; var fx = p.fx; var fy = p.fy
-	var mi := move_input()
-	if mi.m > 0.25: fx = mi.x / mi.m; fy = mi.y / mi.m
-	var best = null; var bs := -9.0
-	for m in players:
-		if m.team != p.team or m.is_goalie or m == p: continue
-		var dx = m.x - p.x; var dy = m.y - p.y; var d = max(hyp(dx, dy), 0.001)
-		var s = (dx * fx + dy * fy) / d - d * 0.012
-		if s > bs: bs = s; best = m
-	if best != null: do_pass(p, best); set_controlled(best)
+func user_pass(c := -1.0) -> void:
+	var p = controlled
+	var best = pass_pick(p)
+	if best != null:
+		do_pass(p, best, c); set_controlled(best)
+		if c > 0.75: emit_popup(p.x, p.y, "HARTER PASS", "#5ad1ff")
 
-func do_pass(p, m) -> void:
+func do_pass(p, m, c := -1.0) -> void:
 	var B = tbs[p.team]
 	if B != null and B.phase == "Angriff" and randf() < 0.6: p.cut_t = 1.7
 	var lx = m.x + m.vx * 0.35; var ly = m.y + m.vy * 0.35
 	var dx = lx - p.x; var dy = ly - p.y; var d = max(hyp(dx, dy), 0.001)
-	shoot(p, dx / d, dy / d, clamp(7 + d * 1.0, 9.0, 18.0), "pass")
+	var spd = clamp(7 + d * 1.0, 9.0, 18.0)
+	if c >= 0: spd = clamp(spd * (0.62 + 0.75 * c), 6.0, 25.0)   # aufgeladen: von weichem Querpass bis Strich
+	shoot(p, dx / d, dy / d, spd, "pass")
 	ball.pass_target = m
 
 func switch_player() -> void:
@@ -1070,8 +1099,11 @@ func physics(dt: float, live: bool) -> void:
 			if hit > 3: sfx("bounce", hit)
 			if hit > 0.3: ball.lift = null
 			for g in SEGS:
-				var v = seg_collide(ball, BR + 0.05, g[0], g[1], g[2], g[3], 0.4)
-				if v > 3: sfx("post", v)
+				# Netz von innen ist Stoff: schluckt den Ball fast ganz (kaum Abprall, starke Dämpfung)
+				var in_net = abs(ball.y - H / 2) < GW / 2 and ((g[0] < W / 2 and ball.x < GL and ball.x > GL - GD - 0.1) or (g[0] > W / 2 and ball.x > W - GL and ball.x < W - GL + GD + 0.1))
+				var v = seg_collide(ball, BR + 0.05, g[0], g[1], g[2], g[3], 0.06 if in_net else 0.4)
+				if in_net and v > 0.3: ball.vx *= 0.3; ball.vy *= 0.3; ball.vh = min(ball.vh, 0.6)
+				elif v > 3: sfx("post", v)
 				if v > 0.3:
 					# Pfosten/Tor berührt: direktes Tor erlaubt, Freistoß-Schütze darf wieder (Art. 7.3b, 27.2f), 45 s neu (Art. 4.3b)
 					no_direct = null; fh_block = null; ball.lift = null
