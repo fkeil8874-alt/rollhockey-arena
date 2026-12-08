@@ -973,7 +973,11 @@ func ai_goalie(p, dt: float) -> void:
 		var off = ball.y + ball.vy * max(tt, 0.0) - p.y + (randf() - 0.5) * 0.8     # Torwart liest den Schuss nicht perfekt
 		p.bf_dx = 0.0; p.bf_dy = clamp(off, -1.0, 1.0)
 		var ta = max(tt, 0.0); p.bf_h = clamp(ball.h + ball.vh * ta - 4.9 * ta * ta, 0.0, 1.2)
-	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (4.5 if shot_in else 2.6))      # runter ~0,22 s, hoch ~0,38 s (Pose-Messung an 120+ Bewegungen in 3 Trainingsvideos)
+	# Gegner mit Ball nah vor dem Tor: echte Rollhockey-Torwarte gehen schon vorher tief (Videoanalyse Lloret, Tavi Tarrés)
+	var bo = ball.owner
+	var close = bo != null and bo.team != p.team and (bo.x - g) * dir > 0 and hyp(bo.x - g, bo.y - H / 2) < 4.8
+	if close and not shot_in and p.bf < 0.6: p.bf_dy = 0.0; p.bf_h = 0.25
+	p.bf = move_toward(p.bf, 1.0 if shot_in else (0.55 if close else 0.0), dt * (4.5 if shot_in or (close and p.bf < 0.55) else 2.6))      # runter ~0,22 s, hoch ~0,38 s (Pose-Messung an 120+ Bewegungen in 3 Trainingsvideos)
 	if ball.owner == null and l < p.r + 0.45 and bsp < 7 and p.pickup_cd <= 0:
 		var ang = (0.0 if dir > 0 else PI) + (randf() - 0.5) * 1.6
 		shoot(p, cos(ang), sin(ang), 12 + randf() * 3); p.pickup_cd = 0.8
@@ -1060,7 +1064,8 @@ func place_owned() -> void:
 	var o = ball.owner
 	ball.px = ball.x
 	var lat = o.hand * (0.04 + 0.24 * o.carry); var rx = -o.fy; var ry = o.fx
-	var nx = o.x + o.fx * (o.r + 0.36) + rx * lat; var ny = o.y + o.fy * (o.r + 0.36) + ry * lat
+	# Ball ~0,8 m vor dem Körper (Videoanalyse Profis: Schläger weit vorn, Ball deutlich vor den Rollschuhen)
+	var nx = o.x + o.fx * (o.r + 0.48) + rx * lat; var ny = o.y + o.fy * (o.r + 0.48) + ry * lat
 	var ok := true
 	if in_box(nx, ny, goal_box(0), BR) and not (o.x > GL): ok = false
 	if in_box(nx, ny, goal_box(1), BR) and not (o.x < W - GL): ok = false
@@ -1133,8 +1138,12 @@ func physics(dt: float, live: bool) -> void:
 				var cx = p.x; var cy = p.y
 				var m = p.r + BR + (0.08 * p.bf if p.is_goalie else 0.0)
 				if p.is_goalie and p.bf > 0.3 and abs(p.bf_dy) > 0.3:
-					# Pantalla: Beine liegen seitlich am Boden -> Abwehrfläche reicht bis 0,6 m zur Seite
-					var ey = p.y + sign(p.bf_dy) * 0.6 * p.bf
+					# Pantalla zur Handschuhseite: Beine seitlich am Boden -> Abwehrfläche bis 0,6 m zur Seite.
+					# Schlägerseite (rechts vom Torwart): kein Block, nur der flache Schläger am Boden -> nur flache Bälle
+					var stick_side = p.bf_dy * team_dir(p.team) > 0.0      # Torwart schaut in team_dir; + = rechts von ihm
+					var reach = 0.55 if stick_side else 0.6
+					if stick_side and ball.h > 0.18: reach = 0.15
+					var ey = p.y + sign(p.bf_dy) * reach * p.bf
 					cy = clamp(ball.y, min(p.y, ey), max(p.y, ey))
 					if cy != p.y: m = BR + 0.2
 				var dx = ball.x - cx; var dy = ball.y - cy; var d = hyp(dx, dy)
@@ -2011,6 +2020,8 @@ func pk_save_p(gk_cell: int, cell: int, spd: float) -> float:
 		if dc == 0: p = [0.9, 0.55, 0.2][dr]
 		elif dc == 1: p = [0.45, 0.22, 0.06][dr]
 		else: p = 0.02
+	# Schlägerseite des Torwarts (aus Schützensicht links, Spalte 0): kein Block nach rechts -> mittel/hoch schwerer zu halten
+	if col == 0 and row >= 1: p *= 0.72
 	return p * clamp(1.35 - spd / 45.0, 0.7, 1.1)
 
 ## Läuft in jedem Physik-Teilschritt: kurz vor dem Torwart wird entschieden (Parade / Tor / daneben)

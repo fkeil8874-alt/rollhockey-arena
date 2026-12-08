@@ -44,6 +44,7 @@ var head_lat_l := Vector3.RIGHT
 var lat_s := Vector3.RIGHT
 var hips_m := Vector3.ZERO
 var hip_scale := 1.0
+var hip_off := 0.05       # Hüftknochen liegt so weit über den Hüftgelenken (skaliert)
 var pads = []
 var trapper: Node3D
 var face = []             # Meshes mit Mund-Blendshapes
@@ -126,6 +127,7 @@ func _ready() -> void:
 	model.scale = Vector3.ONE * scl
 	for k in len: len[k] *= scl
 	hip_scale = clamp((hips_m.y * scl + 0.09) / 1.02, 0.9, 1.3)
+	hip_off = (hips_m.y - (MM * sk.get_bone_global_rest(sk.find_bone("LeftUpLeg")).origin).y) * scl
 	_build_gear(T, M)
 	ph = randf() * 6.0
 
@@ -606,28 +608,33 @@ func update_pose(dt: float, now: float) -> void:
 		var has_ball = 1.0 if ball.owner == p else 0.0
 		var relax_t = clamp(1.0 - eff * 1.7, 0.0, 1.0) * (1.0 - has_ball) * (1.0 - def_k)
 		relax += (relax_t - relax) * min(1.0, dt * 2.5)
-		hip_y = 0.82 + 0.05 * relax - 0.05 * kk * (1.0 - relax) - 0.05 * eff - 0.035 * has_ball - 0.05 * stop - 0.04 * cw
-		lean = 0.9 + 0.12 * kk + 0.07 * eff + 0.07 * has_ball - 0.3 * relax + (0.05 if p.sprinting else 0.0)
+		# Höhe als Anteil der eigenen Beinlänge (Hüftgelenk über Knöchel), gemessen per Pose-Erkennung an echten Spielern
+		# (Training Lloret in Zeitlupe, Barça–Liceo): aktive Haltung median 0,77, Kniewinkel ~120°/146°, Rumpf ~45° vor.
+		# Vorher saßen unsere Spieler mit 0,65 / Knie 80° viel zu tief.
+		var hr = 0.8 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.05 * stop - 0.07 * cw
+		lean = 0.68 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
-		lean = min(lean, 1.1)
+		if ctrl_charge and ctype == "slap": lean += 0.42 * clamp((cw - 0.3) / 0.7, 0.0, 1.0)      # tief über den Ball beim Ausholen
+		lean = min(lean, 1.3)
 		# Abwehr gegen den Ballführer: tiefer, Gewicht vorn, Schläger flach am Boden vor dem Gegner
 		var bo = sim.ball.owner
 		var def_t = 0.0
 		if bo != null and bo.team != p.team and sim.hyp(bo.x - p.x, bo.y - p.y) < 4.5: def_t = 1.0
 		def_k += (def_t - def_k) * min(1.0, dt * 5)
-		hip_y -= 0.05 * def_k; lean += 0.05 * def_k
+		hr -= 0.07 * def_k; lean += 0.08 * def_k
 		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
-		lean += 0.22 * tk_e; hip_y -= 0.07 * tk_e
+		lean += 0.22 * tk_e; hr -= 0.07 * tk_e
+		hip_y = 0.17 + hr * (len.leg1 + len.leg2) + hip_off
 		for i in 2:
 			var s = -1.0 if i == 0 else 1.0
 			var fx: float; var fy: float; var fz: float
 			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
-			var spread = 0.4 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
+			var spread = 0.52 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
 			if phase < 0.62:
-				var u = phase / 0.62; fx = L3(0.12, -0.22, u) * A; fz = s * (0.15 + spread * u * A); fy = 0.0
+				var u = phase / 0.62; fx = L3(0.12, -0.22, u) * A; fz = s * (0.19 + spread * u * A); fy = 0.0
 			else:
 				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
-				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.15 + spread * (1 - e) * A); fy = sin(u * PI) * (0.035 + 0.045 * start_k) * A      # Rückholen flach über dem Boden
+				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.19 + spread * (1 - e) * A); fy = sin(u * PI) * (0.035 + 0.045 * start_k) * A      # Rückholen flach über dem Boden
 			var turn = clamp((abs(p.lat_a) - 3) / 5.0, 0.0, 1.0) * min(1.0, sp / 3.0)
 			if turn > 0 and phase >= 0.62 and sign(p.lat_a) == -s:
 				# äußeres Bein: über und vor den inneren Schuh setzen
@@ -656,7 +663,6 @@ func update_pose(dt: float, now: float) -> void:
 		hip_y -= 0.045 * A * abs(sin(ph)) - 0.012 * A
 		# Höhen oben wurden für die alte, kleinere Figur abgestimmt (Hüfte im Stand ~1,02 m); die MakeHuman-Spieler
 		# sind größer (~1,24 m) -> sonst hocken sie viel zu tief, wie im Sitzen. Auf die eigene Beinlänge umrechnen.
-		hip_y *= hip_scale
 		lean += 0.05 * A * abs(cos(ph))
 	else:
 		# Rollhockey-Torwart (Grundpositionen: Hocke, Knie am Boden, Pantalla – Trainer-Referenzrahmen IPDJ):
@@ -780,8 +786,9 @@ func update_pose(dt: float, now: float) -> void:
 	var tx; var ty; var tz; var bx; var by; var bz; var one_hand = false
 	if not p.is_goalie:
 		one_hand = ball.owner != p and not ctrl_charge and swing < 0.05 and not (p.tk >= 0) and kk > 0.55 and bd > 4
-		tx = sh_x + 0.06; ty = hip_y + 0.15; tz = -0.13; bx = 1.0; by = 0.02; bz = 0.3
-		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.9 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
+		# Hände vor dem Körper auf Hüfthöhe, Schläger lang nach vorn (Videoanalyse Lloret/OK Liga)
+		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.12; by = 0.02; bz = 0.3
+		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 1.02 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
 		if one_hand: tx = sh_x * 0.4; ty = hip_y; tz = -0.3; bx = 1.05; bz = 0.12
 		if def_k > 0.05 and ball.owner != p:
 			one_hand = false
@@ -793,7 +800,10 @@ func update_pose(dt: float, now: float) -> void:
 			var wr = min(1.0, cw / 0.3); var sl2 = clamp((cw - 0.3) / 0.7, 0.0, 1.0)
 			bx = L3(bx, -0.38, wr); bz = L3(bz, ws * 0.45, wr); tx = L3(tx, sh_x + 0.05, wr); ty = L3(ty, hip_y + 0.32, wr); tz = L3(tz, ws * 0.02, wr)
 			if sl2 > 0:
-				bx = L3(bx, -0.5, sl2); by = L3(by, min(1.3, sh_y - 0.05), sl2); bz = L3(bz, ws * 0.55, sl2); ty = L3(ty, hip_y + 0.5, sl2); tz = L3(tz, ws * 0.12, sl2)
+				# Rollhockey-Schlagschuss (OK-Liga-Zeitlupe): Schläger fast senkrecht über den Kopf, Hände auf Kopfhöhe
+				# seitlich am Körper, Kelle oben; Oberkörper tief über dem Ball (siehe lean)
+				bx = L3(bx, sh_x - 0.08, sl2); by = L3(by, sh_y + 0.9, sl2); bz = L3(bz, ws * 0.36, sl2)
+				tx = L3(tx, sh_x + 0.04, sl2); ty = L3(ty, sh_y - 0.06, sl2); tz = L3(tz, ws * 0.26, sl2)
 		if swing > 0:
 			var f = sin(min(1.0, swing) * PI * 0.5); var slap = swing_type == "slap"
 			if swing_type == "pass":
@@ -1017,6 +1027,16 @@ func _gk_pose(kind: String, s: float, high: float) -> Dictionary:
 			return {"hip": Vector3(-0.14, 0.24, 0.1 * s), "rot": Vector3(-0.3 * s, 0.1 * s, 0.15), "chest": Vector2(0.15, -0.08 * s),
 				"knee": kn, "foot": ft, "fori": fo, "glove": gl, "gup": Vector3(0.1, 1.0, 0.25 * s),
 				"hand": Vector3(0.24, 0.22, 0.3), "heel": Vector3(0.5, 0.0, -0.05 + 0.6 * max(s, 0.0)), "blade": Vector2(0.0, s if s > 0 else -1.0), "lift": 0.3}
+		"stock":
+			# Schlägerseite (Schläger in der rechten Hand): KEIN Block/Pantalla nach rechts (Keilo, Rollhockeyspieler).
+			# Torwart bleibt auf den Knien, neigt sich zum Pfosten, legt den Schläger flach am Boden bis an den Pfosten;
+			# hohe Bälle: Handschuhhand greift über den Körper hoch nach rechts.
+			return {"hip": Vector3(-0.15, 0.27, 0.1), "rot": Vector3(-0.15, 0.12, 0.25), "chest": Vector2(0.25, 0.28),
+				"knee": [Vector3(0.2, 0.1, -0.02), Vector3(0.2, 0.1, 0.2)],
+				"foot": [Vector3(-0.15, 0.12, -0.36), Vector3(-0.08, 0.12, 0.55)],
+				"fori": [Vector3(2.3, 0.0, 1.4), Vector3(-2.3, 0.0, -1.4)],
+				"glove": Vector3(0.32, L3(0.36, 0.74, high), L3(-0.12, 0.38, high)), "gup": Vector3(0.1, 1.0, 0.3),
+				"hand": Vector3(0.3, 0.2, 0.35), "heel": Vector3(0.42, 0.0, 0.32), "blade": Vector2(0.0, 1.0), "lift": 0.22}
 		"pantalla":
 			# Beine übereinander zur Seite s; unten liegt das Bein der Seite s, darüber das andere
 			var lo = 0 if s < 0 else 1
@@ -1064,7 +1084,10 @@ func _gk_target(now: float) -> Dictionary:
 	var a = abs(gk_side); var s = sign(gk_side) if a > 0.01 else 1.0
 	var high = clamp((gk_hgt - 0.25) / 0.5, 0.0, 1.0)
 	var down: Dictionary
-	if a < 0.3: down = _gk_pose("knee", s, high)
+	if s > 0 and a >= 0.3:
+		# Schlägerseite: nur Knie + Schläger zum Pfosten (kein Block nach rechts)
+		down = _mix_pose(_gk_pose("knee", s, high), _gk_pose("stock", s, high), clamp((a - 0.3) / 0.35, 0.0, 1.0))
+	elif a < 0.3: down = _gk_pose("knee", s, high)
 	elif a < 0.6: down = _mix_pose(_gk_pose("knee", s, high), _gk_pose("media", s, high), (a - 0.3) / 0.3)
 	else: down = _mix_pose(_gk_pose("media", s, high), _gk_pose("pantalla", s, high), clamp((a - 0.6) / 0.25, 0.0, 1.0))
 	# Runter = Fallen (beschleunigt, endet hart am Boden), hoch = kräftiger Abdruck, sanft auslaufend
