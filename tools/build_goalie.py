@@ -183,6 +183,40 @@ def build_cuff():
         parts.append(tube_curve(pts, 0.006, M["roll"], True))
     finalize(parts, "glove_cuff")
 
+# ---------------------------------------------------------------- Rollhockey-Torwarthandschuh (beide Hände)
+# Videoanalyse (OK Liga, Trainingsvideos): flacher, gepolsterter Handschuh ~30 x 20 cm, Polsterplatte auf dem Handrücken,
+# quer laufende Fingerwülste, seitliches Daumenpolster, kurze Stulpe; Handfläche dünnes Leder (Stockhand greift den Schaft).
+# Achsen (Godot): x quer über die Knöchel, y = Handrücken nach außen, z = Fingerrichtung; Ursprung = Handgelenk.
+# Blender: x = x, Z = Godot y, -Y = Godot z.
+def build_gkglove():
+    reset()
+    M = {"base": mat("TEAM_GLOVE", srgb("#ffffff"), 0.5, 0.0, 0.15), "trim": mat("GLOVE_TRIM", srgb("#f2f2f2"), 0.45),
+         "palm": mat("GLOVE_PALM", srgb("#25272c"), 0.85), "dark": mat("PAD_EDGE", srgb("#16171a"), 0.6)}
+    def rbox(name, sx, sy, sz, loc, m, bev):
+        bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1.0)
+        o = obj_from_bm(bm, name, m); o.scale = (sx, sy, sz); o.location = loc
+        bpy.context.view_layer.objects.active = o; o.select_set(True)
+        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True); o.select_set(False)
+        add_mod(o, "BEVEL", width=bev, segments=4); apply_all(o); smooth(o, 0.9)
+        return o
+    parts = []
+    # Rückenplatte: vom Handgelenk bis über die Fingerspitzen, leicht über die Handbreite hinaus
+    parts.append(rbox("plate", 0.19, 0.27, 0.042, (0.0, -0.115, 0.034), M["base"], 0.016))
+    # Fingerwülste quer über dem vorderen Teil
+    for k in range(4):
+        y = -0.15 - k * 0.032
+        parts.append(cylinder("roll%d" % k, 0.012, 0.17, 18, (0.0, y, 0.052), (0, math.pi / 2, 0), M["base"], 0.004))
+    # Zierstreifen
+    parts.append(rbox("trim", 0.192, 0.018, 0.044, (0.0, -0.105, 0.036), M["trim"], 0.006))
+    # Daumenpolster (Daumen liegt auf der -x-Seite) und Kantenpolster auf der Kleinfingerseite
+    parts.append(rbox("thumb", 0.05, 0.12, 0.06, (-0.105, -0.07, 0.012), M["base"], 0.014))
+    parts.append(rbox("edge", 0.03, 0.22, 0.05, (0.1, -0.12, 0.02), M["dark"], 0.01))
+    # Handfläche (dünnes Leder) und Stulpe ums Handgelenk
+    parts.append(rbox("palm", 0.16, 0.2, 0.012, (0.0, -0.1, -0.03), M["palm"], 0.004))
+    parts.append(rbox("cuff", 0.15, 0.11, 0.085, (0.0, 0.055, 0.008), M["dark"], 0.02))
+    parts.append(rbox("cuffband", 0.152, 0.02, 0.087, (0.0, 0.015, 0.008), M["base"], 0.006))
+    finalize(parts, "goalie_glove")
+
 ONLY = sys.argv[sys.argv.index("--") + 2:] if "--" in sys.argv else []
-for fn in (build_pad, build_helmet, build_blocker, build_cuff):
+for fn in (build_pad, build_helmet, build_blocker, build_cuff, build_gkglove):
     if not ONLY or fn.__name__.replace("build_", "") in ONLY: fn()

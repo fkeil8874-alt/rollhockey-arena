@@ -45,6 +45,7 @@ class P:
 	var bf := 0.0            # Torwart: unten (Knie am Boden bzw. Pantalla)
 	var bf_dy := 0.0         # Torwart: seitlicher Versatz des erwarteten Schusses (Pantalla zu dieser Seite, wenn > 0,3 m)
 	var bf_dx := 0.0
+	var bf_h := 0.3          # Torwart: erwartete Ballhöhe am Tor (für hohe/flache Parade)
 	var hand := 1
 	var carry := 1.0         # +1 Vorhand, -1 Rückhand
 	var tk := -1.0
@@ -971,7 +972,8 @@ func ai_goalie(p, dt: float) -> void:
 		var tt = (p.x - ball.x) / ball.vx
 		var off = ball.y + ball.vy * max(tt, 0.0) - p.y + (randf() - 0.5) * 0.8     # Torwart liest den Schuss nicht perfekt
 		p.bf_dx = 0.0; p.bf_dy = clamp(off, -1.0, 1.0)
-	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (3.2 if shot_in else 1.4))      # runter ~0,3 s, wieder hoch ~0,7 s (Videoanalyse Torwarttraining)
+		var ta = max(tt, 0.0); p.bf_h = clamp(ball.h + ball.vh * ta - 4.9 * ta * ta, 0.0, 1.2)
+	p.bf = move_toward(p.bf, 1.0 if shot_in else 0.0, dt * (4.5 if shot_in else 2.6))      # runter ~0,22 s, hoch ~0,38 s (Pose-Messung an 120+ Bewegungen in 3 Trainingsvideos)
 	if ball.owner == null and l < p.r + 0.45 and bsp < 7 and p.pickup_cd <= 0:
 		var ang = (0.0 if dir > 0 else PI) + (randf() - 0.5) * 1.6
 		shoot(p, cos(ang), sin(ang), 12 + randf() * 3); p.pickup_cd = 0.8
@@ -1929,7 +1931,8 @@ func pk_gk_pose(cell: int) -> void:
 	var g = pkd.gk
 	var p = pk_cell_pos(cell, pkd.dir)
 	g.bf_dx = 0.0; g.bf_dy = clamp((p.x - g.y) * 1.6, -1.0, 1.0)
-	pkd.gk_bf = [1.0, 0.8, 0.45][cell / 3] if cell % 3 != 1 else [1.0, 0.75, 0.15][cell / 3]
+	pkd.gk_bf = 1.0
+	g.bf_h = PK_ROW_H[cell / 3]
 
 func _yellow(f, why: String) -> void:
 	emit_popup(f.x, f.y, "GELBE KARTE", "#facc15")
@@ -2044,7 +2047,7 @@ func pk_drive(p, dt: float) -> void:
 		p.x = move_toward(p.x, pkd.gx - dir * 0.42, dt * 2.0)
 		p.fx = -dir; p.fy = 0
 		var tgt = pkd.gk_bf if pkd.commit_t >= 0 and pkd.t >= pkd.commit_t else 0.0
-		p.bf = move_toward(p.bf, tgt, dt * 5.0)
+		p.bf = move_toward(p.bf, tgt, dt * (4.5 if tgt > p.bf else 2.6))
 		return
 	# Schütze
 	p.effort = 0; p.sprinting = false

@@ -4,7 +4,7 @@ Aufruf: python3 mobile_lod.py -- <glb-ordner>
 """
 import bpy, sys, os
 D = sys.argv[sys.argv.index("--") + 1]
-TARGET = {"skate": 2600, "kneepad": 1300, "goalie_pad": 1500, "goalie_helmet": 1800, "goalie_blocker": 600, "glove_cuff": 400, "glove_back": 500, "glove_finger": 120}
+TARGET = {"goalie_glove": 900, "skate": 2600, "kneepad": 1300, "goalie_pad": 1500, "goalie_helmet": 1800, "goalie_blocker": 600, "glove_cuff": 400, "glove_back": 500, "glove_finger": 120}
 
 for name, tris in TARGET.items():
     bpy.ops.wm.read_factory_settings(use_empty=True)

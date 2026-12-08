@@ -118,7 +118,11 @@ func _ready() -> void:
 	len = {"leg1": _rest_dist("LeftUpLeg", "LeftLeg"), "leg2": _rest_dist("LeftLeg", "LeftFoot"), "arm1": _rest_dist("LeftArm", "LeftForeArm"), "arm2": _rest_dist("LeftForeArm", "LeftHand")}
 	_init_hands()
 	_init_feet()
-	scl = 0.96 + float((p.num * 37 + p.team * 11) % 9) / 100.0
+	# Realistische Körpergrößen: die MakeHuman-Varianten sind 1,80–2,10 m groß. Rollhockeyspieler ~1,72–1,86 m,
+	# Torwart ~1,80 m (ohne Rollschuhe). Scheitel ≈ Kopfknochen + 0,19 m.
+	var head_y = (MM * sk.get_bone_global_rest(B.Head).origin).y
+	var tall = 1.80 if p.is_goalie else 1.72 + 0.14 * float((p.num * 37 + p.team * 11) % 9) / 8.0
+	scl = tall / (head_y + 0.19)
 	model.scale = Vector3.ONE * scl
 	for k in len: len[k] *= scl
 	hip_scale = clamp((hips_m.y * scl + 0.09) / 1.02, 0.9, 1.3)
@@ -303,6 +307,8 @@ func _build_gear(T, M) -> void:
 			var pd: Node3D = gear("goalie_pad"); add_child(pd)
 			_recolor(pd, {"TEAM": Color(T.c1)})
 			pads.append(pd)
+		# Rollhockey-Torwarthandschuhe: flache Polsterplatte auf dem Handrücken, an beiden Händen
+		for side in ["Left", "Right"]: _att_gkglove(side, Color(T.c1))
 		if not USE_MH:      # MakeHuman-Torwart trägt Rollhockey-Torwarthandschuhe als Teil der Figur (kein Eishockey-Blocker)
 			trapper = gear("goalie_blocker"); add_child(trapper)
 			_recolor(trapper, {"TEAM": Color(T.c1)})
@@ -366,6 +372,20 @@ func _set_foot(i: int, heading: float, pitch: float, roll_: float) -> void:
 func _rest_m(bone: String) -> Vector3:
 	return MM * sk.get_bone_global_rest(sk.find_bone(bone)).origin
 
+func _att_gkglove(side: String, col: Color) -> void:
+	if sk.find_bone(side + "HandMiddle1") < 0: return
+	var hp := _rest_m(side + "Hand")
+	var i1 := _rest_m(side + "HandIndex1"); var p1 := _rest_m(side + "HandPinky1"); var m1 := _rest_m(side + "HandMiddle1")
+	var zf := (m1 - hp).normalized()
+	var xs := (p1 - i1); xs = (xs - zf * xs.dot(zf)).normalized()
+	var t := _rest_m(side + "HandThumb2") - (i1 + p1) * 0.5
+	t = t - zf * t.dot(zf) - xs * t.dot(xs)
+	var yb := -t.normalized()
+	xs = yb.cross(zf).normalized()
+	var g := _att_m(side + "Hand", zf * -0.01, Basis(xs, yb, zf))
+	var gl: Node3D = gear("goalie_glove"); g.add_child(gl)
+	_recolor(gl, {"TEAM": col})
+
 func _build_glove(side: String, col: Color) -> void:
 	if sk.find_bone(side + "HandMiddle1") < 0: return
 	var hp := _rest_m(side + "Hand")
@@ -407,12 +427,14 @@ const BLOCKER_SCN = preload("res://models/gear/goalie_blocker.glb")
 const CUFF_SCN = preload("res://models/gear/glove_cuff.glb")
 const GBACK_SCN = preload("res://models/gear/glove_back.glb")
 const GFINGER_SCN = preload("res://models/gear/glove_finger.glb")
+const GKGLOVE_SCN = preload("res://models/gear/goalie_glove.glb")
 ## Handy-Stufe: leichte Modelle (ein Material, Eckfarben; Magenta = Vereinsfarbe, Cyan = Rollenfarbe)
 const MOBILE_SCN = {
 	"skate": preload("res://models/gear/skate_m.glb"), "kneepad": preload("res://models/gear/kneepad_m.glb"),
 	"goalie_pad": preload("res://models/gear/goalie_pad_m.glb"), "goalie_helmet": preload("res://models/gear/goalie_helmet_m.glb"),
 	"goalie_blocker": preload("res://models/gear/goalie_blocker_m.glb"), "glove_cuff": preload("res://models/gear/glove_cuff_m.glb"),
-	"glove_back": preload("res://models/gear/glove_back_m.glb"), "glove_finger": preload("res://models/gear/glove_finger_m.glb")}
+	"glove_back": preload("res://models/gear/glove_back_m.glb"), "glove_finger": preload("res://models/gear/glove_finger_m.glb"),
+	"goalie_glove": preload("res://models/gear/goalie_glove_m.glb")}
 const MOBILE_SHADER = """
 shader_type spatial;
 uniform vec3 team : source_color = vec3(1.0);
@@ -438,6 +460,7 @@ static func gear(name: String) -> Node3D:
 		"goalie_helmet": return HELMET_SCN.instantiate()
 		"goalie_blocker": return BLOCKER_SCN.instantiate()
 		"glove_back": return GBACK_SCN.instantiate()
+		"goalie_glove": return GKGLOVE_SCN.instantiate()
 		"glove_finger": return GFINGER_SCN.instantiate()
 	return CUFF_SCN.instantiate()
 static var _gear_mats := {}
@@ -562,6 +585,8 @@ func update_pose(dt: float, now: float) -> void:
 	swing = max(0.0, swing - dt * 2.6)
 	for n in BN: sk.set_bone_pose_rotation(B[n], rq[n])
 	for fi in finger_rest: sk.set_bone_pose_rotation(fi[0], fi[1])
+	if p.is_goalie and GK_NEW and USE_MH:
+		_gk_update(dt, now); return
 	var glide = not p.is_goalie and eff < 0.2 and sp > 1
 	glide_k += ((1.0 if glide and ball.owner != p else 0.0) - glide_k) * min(1.0, dt * 3.0)
 	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
@@ -948,3 +973,178 @@ func _curl(side: int, amount: float) -> void:
 		var tb := _bone_world_basis(info.thumb[k])
 		var td := (tb * Vector3.UP).normalized()
 		_rot_world(info.thumb[k], td.cross(n).normalized(), t_ang[k] * amount)
+
+# ---------- Torwart: Keyframe-Posen nach Videoanalyse (Rollhockey / hóquei em patins) ----------
+# Quellen: Trainingsvideos (Tavi Tarrés, Bola Parada 360 „Cambios de posiciones“, StickiPatins), Einzelbilder ausgewertet.
+# Grundstellung: tiefe Hocke auf den Rollschuhen, Knie zusammen, Schienen als Wand, Schläger lang und flach vorn.
+# Cuclillas: Knie am Boden, Unterschenkel zur Seite (W), Schienen liegen flach vor dem Körper.
+# Media pantalla: ein Bein gestreckt zur Seite am Boden, das andere Knie unter dem Körper.
+# Pantalla: sitzt auf dem Boden, beide Beine zur Seite, Schienen übereinander als Wand, Oberkörper aufrecht zum Schützen.
+# Koordinaten: Web-Lokal (x = vorn zum Schützen, y = oben, z = rechts), Meter. Handschuh links (z < 0), Schläger rechts.
+const GK_NEW := true
+var gk_side := 0.0        # gemerkte Seite des Schusses (-1 links … +1 rechts, Betrag = wie weit außen)
+var gk_hgt := 0.3         # gemerkte erwartete Ballhöhe am Torwart
+var gk_sh := 0.0          # Seitschritt-Phase (Shuffle)
+var gk_prev_bf := 0.0
+
+func _gk_pose(kind: String, s: float, high: float) -> Dictionary:
+	# s = Seite (+1 rechts / Schlägerseite, -1 links / Handschuhseite); high 0 = flach … 1 = hoch
+	# fori je Fuß: (Richtung der Spitze um die Hochachse, Spitze runter, seitlich kippen)
+	match kind:
+		"base":
+			# Profi-Grundstellung (OK Liga, Frontalbild beim Schlagschuss): tiefe Hocke, Oberschenkel fast waagerecht,
+			# Knie auseinander, Schienen schräg als Wand; Fanghand seitlich auf Schulterhöhe, Handfläche zum Schützen;
+			# Stockhand tief an der Schiene, Kelle flach quer vor den Rollschuhen (parallel zur Torlinie)
+			return {"hip": Vector3(-0.1, 0.47, 0.0), "rot": Vector3(0.0, 0.0, 0.5), "chest": Vector2(0.55, 0.0),
+				"knee": [Vector3(0.4, 0.42, -0.2), Vector3(0.4, 0.42, 0.2)],
+				"foot": [Vector3(0.06, 0.17, -0.31), Vector3(0.06, 0.17, 0.31)],
+				"fori": [Vector3(0.45, 0.0, 0.2), Vector3(-0.45, 0.0, -0.2)],
+				"glove": Vector3(0.28, 0.68, -0.55), "gup": Vector3(0.1, 1.0, -0.15),
+				"hand": Vector3(0.3, 0.42, 0.42), "heel": Vector3(0.62, 0.0, 0.0), "blade": Vector2(0.0, -1.0), "lift": 0.6}
+		"knee":
+			return {"hip": Vector3(-0.18, 0.25, 0.0), "rot": Vector3(0.0, 0.0, 0.3), "chest": Vector2(0.3, 0.0),
+				"knee": [Vector3(0.22, 0.1, -0.09), Vector3(0.22, 0.1, 0.09)],
+				"foot": [Vector3(-0.12, 0.12, -0.44), Vector3(-0.12, 0.12, 0.44)],
+				"fori": [Vector3(2.3, 0.0, 1.4), Vector3(-2.3, 0.0, -1.4)],
+				"glove": Vector3(0.32, 0.42 + 0.28 * high, -0.38 - 0.2 * high), "gup": Vector3(0.1, 1.0, -0.2),
+				"hand": Vector3(0.25, 0.25, 0.28), "heel": Vector3(0.55, 0.0, -0.05), "blade": Vector2(0.0, -1.0), "lift": 0.35}
+		"media":
+			var lead = 0 if s < 0 else 1
+			var kn = [Vector3(), Vector3()]; var ft = [Vector3(), Vector3()]; var fo = [Vector3(), Vector3()]
+			kn[lead] = Vector3(0.06, 0.12, 0.44 * s); ft[lead] = Vector3(0.02, 0.12, 0.88 * s); fo[lead] = Vector3(0.0, 0.0, -s * 1.4)
+			kn[1 - lead] = Vector3(0.18, 0.1, -0.08 * s); ft[1 - lead] = Vector3(-0.2, 0.12, -0.38 * s); fo[1 - lead] = Vector3(s * 2.3, 0.0, s * 1.4)
+			var gl = Vector3(0.26, 0.48 + 0.3 * high, -0.52) if s < 0 else Vector3(0.32, 0.42 + 0.22 * high, -0.22)
+			return {"hip": Vector3(-0.14, 0.24, 0.1 * s), "rot": Vector3(-0.3 * s, 0.1 * s, 0.15), "chest": Vector2(0.15, -0.08 * s),
+				"knee": kn, "foot": ft, "fori": fo, "glove": gl, "gup": Vector3(0.1, 1.0, 0.25 * s),
+				"hand": Vector3(0.24, 0.22, 0.3), "heel": Vector3(0.5, 0.0, -0.05 + 0.6 * max(s, 0.0)), "blade": Vector2(0.0, s if s > 0 else -1.0), "lift": 0.3}
+		"pantalla":
+			# Beine übereinander zur Seite s; unten liegt das Bein der Seite s, darüber das andere
+			var lo = 0 if s < 0 else 1
+			var kn = [Vector3(), Vector3()]; var ft = [Vector3(), Vector3()]; var fo = [Vector3(), Vector3()]
+			var low = 1.0 - high
+			kn[lo] = Vector3(0.06, 0.12, 0.44 * s); ft[lo] = Vector3(0.04, 0.12, 0.9 * s); fo[lo] = Vector3(0.0, 0.0, -s * 1.4)
+			kn[1 - lo] = Vector3(0.06, 0.36, 0.42 * s); ft[1 - lo] = Vector3(0.04, 0.36, 0.88 * s); fo[1 - lo] = Vector3(0.0, 0.0, -s * 1.4)
+			var gl: Vector3
+			if s < 0: gl = Vector3(0.22, L3(0.28, 0.78, high), L3(-0.78, -0.62, high))
+			else: gl = Vector3(0.3, L3(0.4, 0.7, high), L3(-0.05, 0.2, high))
+			return {"hip": Vector3(-0.1, L3(0.1, 0.13, high), -0.08 * s), "rot": Vector3(-1.3 * s, 0.05 * s, 0.0),
+				"chest": Vector2(0.1 + 0.25 * low, -0.1 * s * high + 0.4 * s * low),
+				"knee": kn, "foot": ft, "fori": fo, "glove": gl, "gup": Vector3(0.1, 1.0, 0.3 * s),
+				"hand": Vector3(0.26, 0.2, 0.3), "heel": Vector3(0.45, 0.0, -0.05 + 0.65 * max(s, 0.0)), "blade": Vector2(0.0, s if s > 0 else -1.0), "lift": 0.25}
+	return {}
+
+static func _mix_pose(a: Dictionary, b: Dictionary, t: float) -> Dictionary:
+	if t <= 0.0: return a
+	if t >= 1.0: return b
+	var r = {}
+	for k in a:
+		var va = a[k]; var vb = b.get(k, va)
+		if va is Array: r[k] = [va[0].lerp(vb[0], t), va[1].lerp(vb[1], t)]
+		elif va is float: r[k] = lerpf(va, vb, t)
+		else: r[k] = va.lerp(vb, t)
+	return r
+
+func _gk_target(now: float) -> Dictionary:
+	var dir = sim.team_dir(p.team)
+	# gemerkte Schussrichtung: seitlicher Versatz in Torwart-Sicht (+ = rechts vom Torwart)
+	var lat = p.bf_dx * sin(yaw) + p.bf_dy * cos(yaw)
+	if p.bf < 0.05: gk_side = 0.0
+	elif abs(lat) > abs(gk_side) * 0.8 or gk_side == 0.0: gk_side = clamp(lat, -1.0, 1.0); gk_hgt = p.bf_h
+	var base = _gk_pose("base", 1.0, 0.0)
+	# kleine Seitschritte in der Grundstellung (Shuffle), Gewicht wandert
+	var vlat = -(p.vx * F.x + p.vy * -F.z) if false else (p.vx * R.x + p.vy * R.z)
+	if abs(vlat) > 0.25:
+		gk_sh += abs(vlat) * 0.016 * 9.0
+		var e = sin(gk_sh); var sd = sign(vlat)
+		base.foot[0] += Vector3(0, max(0.0, e) * 0.03, sd * 0.04 * e)
+		base.foot[1] += Vector3(0, max(0.0, -e) * 0.03, sd * 0.04 * -e)
+	var idle = sin(now * 1.6 + p.num) * 0.01
+	base.hip.y += idle
+	if p.bf < 0.01: return base
+	var a = abs(gk_side); var s = sign(gk_side) if a > 0.01 else 1.0
+	var high = clamp((gk_hgt - 0.25) / 0.5, 0.0, 1.0)
+	var down: Dictionary
+	if a < 0.3: down = _gk_pose("knee", s, high)
+	elif a < 0.6: down = _mix_pose(_gk_pose("knee", s, high), _gk_pose("media", s, high), (a - 0.3) / 0.3)
+	else: down = _mix_pose(_gk_pose("media", s, high), _gk_pose("pantalla", s, high), clamp((a - 0.6) / 0.25, 0.0, 1.0))
+	# Runter = Fallen (beschleunigt, endet hart am Boden), hoch = kräftiger Abdruck, sanft auslaufend
+	var t = p.bf
+	if t >= gk_prev_bf: t = t * t * (1.6 - 0.6 * t)
+	else: t = 1.0 - pow(1.0 - t, 2.0) * 0.0 + t * t * (3.0 - 2.0 * t) - t if false else t * t * (3.0 - 2.0 * t)
+	gk_prev_bf = p.bf
+	return _mix_pose(base, down, t)
+
+func _gk_update(dt: float, now: float) -> void:
+	var P = _gk_target(now)
+	model.position = Vector3.ZERO
+	# Becken
+	var hp: Vector3 = P.hip
+	var ml = w2l(hp.x, 0, hp.z) / scl
+	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x + ml.x, hp.y / scl, hips_m.z + ml.z))
+	var fwd_s = (MMi.basis * Vector3(0, 0, 1)).normalized()
+	var rt: Vector3 = P.rot      # yaw (um oben, + = Beine zeigen nach rechts), roll (seitlich kippen), pitch (vor)
+	sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, -rt.x) * Quaternion(fwd_s, rt.y) * Quaternion(lat_s, rt.z) * rq.Hips)
+	# Wirbelsäule: Brust zum Schützen, Vorlage/Seitneigung aus "chest"
+	var ch: Vector2 = P.chest
+	var c = dir_w(sin(ch.x), cos(ch.x) * cos(ch.y), sin(ch.y)).normalized()
+	var pu = dir_w(sin(rt.z), cos(rt.z), 0.0).normalized()
+	aim_bone("Spine", pu.lerp(c, 0.55).normalized()); aim_bone("Spine1", pu.lerp(c, 0.85).normalized()); aim_bone("Spine2", c)
+	aim_bone("Neck", dir_w(0.12, 1.0, ch.y * 0.3).normalized())
+	# Oberkörper zum Schützen zurückdrehen, wenn das Becken zur Seite dreht
+	_post_rot("Spine1", cdir["Spine1"], rt.x * 0.45)
+	_post_rot("Spine2", cdir["Spine2"], rt.x * 0.4)
+	# Blick zum Ball
+	var ball = sim.ball
+	var bx2 = ball.x - p.x; var by2 = ball.y - p.y
+	var lk = clamp(wrap_pi(atan2(-by2, bx2) - yaw), -1.0, 1.0) if sim.hyp(bx2, by2) > 0.3 else 0.0
+	look += (lk - look) * min(1.0, dt * 6)
+	_post_rot("Head", head_up_l, look * 0.7)
+	_post_rot("Head", head_lat_l, -ch.x * 0.6)
+	# Beine: Knie-Ziel als Pol, Fuß als Ziel; Rollschuh-Ausrichtung je Pose
+	var legs = [["LeftUpLeg", "LeftLeg", "LeftFoot"], ["RightUpLeg", "RightLeg", "RightFoot"]]
+	for i in 2:
+		var f: Vector3 = P.foot[i]; var kt: Vector3 = P.knee[i]
+		var T = l2w(f.x, f.y, f.z)
+		var hipw = _bone_world(legs[i][0])
+		var K = l2w(kt.x, kt.y, kt.z)
+		var pole = K - (hipw + T) * 0.5
+		var knee = ik2(legs[i][0], legs[i][1], T, pole, len.leg1, len.leg2)
+		var fo: Vector3 = P.fori[i]
+		if foot_level.size() == 2: _set_foot(i, fo.x * TOE_SIGN, fo.y, fo.z)
+		var kl = to_local(knee); var kw = Vector3(kl.z, kl.y, -kl.x)
+		var fd = (kw - f); fd.y = 0.0
+		# Schiene: oben übers Knie, unten bis auf den Rollschuh
+		var lg = (kw - f).normalized()
+		_place_pad(pads[i], kw + lg * 0.1 + Vector3(0.02, 0, 0), f - lg * 0.12 + Vector3(0.03, 0, 0))
+	# Schläger: Rollhockey-Torwart legt ihn auf die flache Seite – der ganze Schläger liegt am Boden (Art. 30),
+	# Spitze zeigt in Richtung "blade", der Bogen biegt zum Torwart hin, nur das Griffende hebt die Hand etwas an.
+	var heel: Vector3 = P.heel; var bl: Vector2 = P.blade; bl = bl.normalized()
+	var e1 = Vector3(bl.x, 0, bl.y)                       # Richtung Spitze (waagerecht)
+	var back = Vector3(-bl.y, 0, bl.x)                    # waagerecht senkrecht zur Spitze …
+	if back.x > 0: back = -back                           # … und zwar zum Torwart hin
+	var lift: float = P.get("lift", 0.45)
+	var e2 = (back + Vector3(0, lift, 0)).normalized()
+	var e3 = e1.cross(e2).normalized()
+	stick_mi.transform = Transform3D(Basis(w2l(e1.x, e1.y, e1.z), w2l(e2.x, e2.y, e2.z), w2l(e3.x, e3.y, e3.z)), w2l(heel.x, heel.y + 0.012, heel.z))
+	var TT = heel + e1 * stick_top.x + e2 * stick_top.y
+	var sdir = (TT - heel).normalized()
+	var top = TT - sdir * 0.05
+	# Arme: links Handschuh (Handfläche zum Schützen), rechts Schlägerhand
+	var gl: Vector3 = P.glove
+	ik2("LeftArm", "LeftForeArm", l2w(gl.x, gl.y, gl.z), dir_w(-0.4, -0.5, -0.7), len.arm1, len.arm2)
+	var gu: Vector3 = P.gup
+	aim_bone("LeftHand", dir_w(gu.x, gu.y, gu.z).normalized())
+	# Polsterseite (Handrücken) zum Schützen: um die Fingerachse drehen
+	var hb := _bone_world_basis(B.LeftHand)
+	var info = hand_info[0]
+	var fa: Vector3 = (hb * info.f_l).normalized()
+	var bk: Vector3 = -(hb * info.n_l).normalized()
+	var want = F - fa * F.dot(fa)
+	if want.length() > 0.05:
+		want = want.normalized()
+		var bp = (bk - fa * bk.dot(fa)).normalized()
+		_rot_world(B.LeftHand, fa, atan2(fa.dot(bp.cross(want)), bp.dot(want)))
+	_curl(0, 0.15)
+	var tw = l2w(top.x, top.y, top.z)
+	ik2("RightArm", "RightForeArm", tw, dir_w(-0.3, -0.6, 0.7), len.arm1, len.arm2)
+	_grip(1, tw, dir_w(sdir.x, sdir.y, sdir.z).normalized())
