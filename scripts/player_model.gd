@@ -604,10 +604,11 @@ func update_pose(dt: float, now: float) -> void:
 	var glide = not p.is_goalie and eff < 0.2 and sp > 4.0
 	glide_k += ((1.0 if glide and ball.owner != p else 0.0) - glide_k) * min(1.0, dt * 3.0)
 	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
-	amp += (amp_t - amp) * min(1.0, dt * 5)
 	# Antritt aus dem Stand: Laufen auf den Stoppern (kurze, schnelle Schritte, Spitzen nach außen, Fersen hoch)
 	var start_t = 0.0 if (p.is_goalie or stopping) else clamp((p.effort - 0.45) / 0.4, 0.0, 1.0) * clamp(1.0 - sp / 3.8, 0.0, 1.0)
-	start_k += (start_t - start_k) * min(1.0, dt * 8)
+	start_k += (start_t - start_k) * min(1.0, dt * (14 if start_t > start_k else 8))
+	# der erste Schritt ist der kräftigste: Ausschlag beim Antritt sofort voll statt langsam anzulaufen
+	amp += (max(amp_t, 0.85 * start_k) - amp) * min(1.0, dt * (14.0 if start_k > 0.3 else 5.0))
 	var freq = 0.95 + 0.85 * eff + (0.25 if p.sprinting else 0.0) + 1.5 * start_k
 	# Schritte passen zum Tempo: ein Schrittzyklus (beide Beine) ~4,3 m (Videos: bei ~6 m/s etwa alle 0,35 s ein Abdruck je Bein)
 	if not p.is_goalie:
@@ -667,7 +668,7 @@ func update_pose(dt: float, now: float) -> void:
 		if ball.owner == p and not had_ball and rec_k > 0.2: give_t = 0.2
 		had_ball = ball.owner == p
 		give_t = max(0.0, give_t - dt)
-		lean += 0.12 * start_k      # Antritt: Gewicht deutlich vor
+		lean += 0.3 * start_k; hr -= 0.05 * start_k      # Antritt: Oberkörper weit vor, tief, Gewicht über die Fußspitzen
 		# Ballschutz (Coimbra-Lehrunterlage, Zbjd-tp1Ct8): Rumpf vor, Schuhe weit auseinander, Ball am äußeren Schuh
 		var sh_t = 0.0
 		if ball.owner == p:
@@ -682,9 +683,10 @@ func update_pose(dt: float, now: float) -> void:
 			var s = -1.0 if i == 0 else 1.0
 			var fx: float; var fy: float; var fz: float
 			var phase = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
-			var spread = 0.6 * (1.0 - 0.65 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
+			var spread = 0.5 * (1.0 - 0.5 * start_k)        # Antritt: Schritte unter dem Körper statt weit zur Seite
 			if phase < 0.62:
-				var u = phase / 0.62; fx = L3(0.12, -0.3, u) * A; fz = s * (0.19 + spread * u * A); fy = 0.0
+				var u = phase / 0.62; var ue = u * u * (3.0 - 2.0 * u)      # Abdruck beschleunigt, Bein streckt erst am Ende durch
+				fx = L3(0.12, -0.3, ue) * A; fz = s * (0.19 + spread * ue * A * (1.0 - 0.12 * max(0.0, u - 0.85) / 0.15)); fy = 0.0
 			else:
 				var u = (phase - 0.62) / 0.38; var e = u * u * (3 - 2 * u)
 				fx = L3(-0.22, 0.12, e) * A; fz = s * (0.19 + spread * (1 - e) * A); fy = sin(u * PI) * (0.06 + 0.04 * start_k) * A      # Rückholen: Fuß kommt angehoben unter den Körper zurück (Knie beugt)
