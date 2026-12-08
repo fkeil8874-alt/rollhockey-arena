@@ -757,7 +757,7 @@ func team_brain(t: int, dt: float) -> void:
 		if o != null and a == o and hyp(q.x - o.x, q.y - o.y) < 7: B.chaser = q
 		var help = abs(a.y - ball.y) > 6 and a != o
 		var ux = g + dir * 0.2 - a.x; var uy = cy - a.y; var l = max(hyp(ux, uy), 0.001); ux /= l; uy /= l
-		var dd = 0.9 if press else (2.2 if help else 1.3)
+		var dd = 1.3 if press else (2.8 if help else 1.8)      # Abstand zum Gegenspieler (vorher klebten Paare aneinander)
 		var tx = a.x + ux * dd; var ty = a.y + uy * dd
 		if help: tx += (ball.x - tx) * 0.25; ty += (ball.y - ty) * 0.3
 		if not press and (tx - g) * dir > 15: tx = g + dir * 15
@@ -935,6 +935,10 @@ func ai_field(p, dt: float) -> void:
 				if hyp(p.x - tx, p.y - ty) < 1.2: p.look = true
 			else:
 				var g = own_goal_x(t); tx = g + (ball.x - g) * 0.5; ty = H / 2 + (ball.y - H / 2) * 0.5
+	# Nie stillstehen: Spieler ohne Ball verschieben sich ständig ein wenig (echte Spieler bleiben in Bewegung)
+	if not p.look and chaser[t] != p:
+		var ts = now_s()
+		tx += sin(ts * 0.55 + p.num * 1.7) * 0.9; ty += cos(ts * 0.43 + p.num * 2.3) * 0.9
 	tx = clamp(tx, 1.0, W - 1); ty = clamp(ty, 1.0, H - 1)
 	var zg = opp_goal_x(t); var zr = hyp(tx - zg, ty - H / 2)
 	if (zg - tx) * dir > -0.2 and zr < 1.35:

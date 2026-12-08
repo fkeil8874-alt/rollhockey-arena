@@ -601,7 +601,7 @@ func update_pose(dt: float, now: float) -> void:
 	for fi in finger_rest: sk.set_bone_pose_rotation(fi[0], fi[1])
 	if p.is_goalie and GK_NEW and USE_MH:
 		_gk_update(dt, now); return
-	var glide = not p.is_goalie and eff < 0.2 and sp > 1
+	var glide = not p.is_goalie and eff < 0.2 and sp > 4.0
 	glide_k += ((1.0 if glide and ball.owner != p else 0.0) - glide_k) * min(1.0, dt * 3.0)
 	var amp_t = 0.0 if p.is_goalie else (0.12 if glide else clamp(eff * 1.15, 0.0, 1.0) * min(1.0, sp / 1.5 + 0.35))
 	amp += (amp_t - amp) * min(1.0, dt * 5)
@@ -609,6 +609,10 @@ func update_pose(dt: float, now: float) -> void:
 	var start_t = 0.0 if (p.is_goalie or stopping) else clamp((p.effort - 0.45) / 0.4, 0.0, 1.0) * clamp(1.0 - sp / 3.8, 0.0, 1.0)
 	start_k += (start_t - start_k) * min(1.0, dt * 8)
 	var freq = 0.95 + 0.85 * eff + (0.25 if p.sprinting else 0.0) + 1.5 * start_k
+	# Schritte passen zum Tempo: ein Schrittzyklus (beide Beine) ~4,3 m (Videos: bei ~6 m/s etwa alle 0,35 s ein Abdruck je Bein)
+	if not p.is_goalie:
+		if glide_k < 0.5: amp = max(amp, 0.38 * clamp((sp - 0.4) / 3.0, 0.0, 1.0))
+		freq = max(freq, sp / 4.3)
 	if amp > 0.04: ph += TAU * freq * dt
 	var hip_y: float; var lean: float
 	var feet = []
@@ -822,7 +826,7 @@ func update_pose(dt: float, now: float) -> void:
 		var f_roll = -s * 0.16 * A * push + roll * 0.85 + (stop * stop_side * 0.25)
 		if p.is_goalie: f_roll = PANT_FOOT_ROLL * pant + s * 0.12 * (1.0 - abs(pant))
 		# Knie zeigt über die Fußspitze (Schulter-Knie-Zehe auf einer Linie)
-		var hw = Vector3(sin(heading) - s * 0.1, 0, cos(heading)).normalized()      # Modell-Raum; Knie leicht nach außen statt X-Beine
+		var hw = Vector3(sin(heading) * 0.8, 0, cos(heading)).normalized()      # Modell-Raum; Knie zeigt über die Fußspitze (vorher nach außen gedrückt -> O-Beine)
 		var pole = (global_transform.basis * (model.transform.basis * hw)).normalized()
 		if p.is_goalie:
 			var pk2 = abs(pant); var kn2 = bf * (1.0 - pk2)
