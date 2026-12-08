@@ -15,7 +15,10 @@ class Cam extends Node:
 func _cam() -> void:
 	if p == null: return
 	var c: Camera3D = main.cam
-	c.position = Vector3(p.x + 3.6, 1.1, p.y + 3.4); c.look_at(Vector3(p.x, 0.7, p.y)); c.fov = 42
+	if OS.has_environment("CAMFEET"):
+		c.position = Vector3(p.x + 1.3, 0.45, p.y + 1.5); c.look_at(Vector3(p.x, 0.3, p.y)); c.fov = 40
+	else:
+		c.position = Vector3(p.x + 3.6, 1.1, p.y + 3.4); c.look_at(Vector3(p.x, 0.7, p.y)); c.fov = 42
 func _initialize():
 	var a = OS.get_cmdline_user_args(); out = a[0]; if a.size() > 1: rend = a[1] == "1"
 	if a.size() > 2: start_mode = a[2] == "start"; mode = a[2]

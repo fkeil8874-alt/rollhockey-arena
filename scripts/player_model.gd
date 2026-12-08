@@ -307,6 +307,20 @@ func _build_gear(T, M) -> void:
 		var g: Node3D = gear("skate"); add_child(g)
 		_recolor(g, {"TEAM": Color(T.c1), "WHEEL": wheel_col, "CUSHION": Color(T.c1).lightened(0.1)})
 		skates.append(g)
+	if not p.is_goalie and USE_MH:
+		# Stutzen-Abschluss: hängt am Unterschenkel und reicht in den Schuh hinein. Vorher endete der Stutzen über dem
+		# Schaft, und zwischen Bein und Rollschuh war ein dünner Knöchel bzw. ein Spalt zu sehen.
+		for side in ["Left", "Right"]:
+			var kn_r: Vector3 = (MM * sk.get_bone_global_rest(sk.find_bone(side + "Leg"))).origin
+			var an_r: Vector3 = (MM * sk.get_bone_global_rest(sk.find_bone(side + "Foot"))).origin
+			var ax = (kn_r - an_r).normalized()
+			var yb = ax; var xb = yb.cross(Vector3.FORWARD).normalized(); var zb = xb.cross(yb).normalized()
+			var cuff := _att_m(side + "Leg", an_r + ax * 0.055 - kn_r, Basis(xb, yb, zb))
+			var ws: float = cuff.global_transform.basis.get_scale().x
+			var cm := CylinderMesh.new(); cm.top_radius = 0.039 / ws; cm.bottom_radius = 0.047 / ws; cm.height = 0.16 / ws; cm.radial_segments = 14; cm.rings = 1
+			var mi := MeshInstance3D.new(); mi.mesh = cm
+			var mat := StandardMaterial3D.new(); mat.albedo_color = Color(T.c1); mat.roughness = 0.85
+			mi.material_override = mat; cuff.add_child(mi)
 	if not p.is_goalie and not USE_MH:
 		for side in ["Left", "Right"]:
 			var kg := _att_m(side + "Leg", Vector3(0, -0.01, 0.06))
