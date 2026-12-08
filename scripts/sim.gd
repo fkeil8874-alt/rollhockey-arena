@@ -1000,6 +1000,13 @@ func ai_goalie(p, dt: float) -> void:
 
 func user_control(p, dt: float) -> void:
 	var mi := move_input()
+	# Stick in die Gegenrichtung bei Tempo = Stopp (Seitbremsung), danach Antritt in die neue Richtung.
+	# Vorher drehte der Spieler sofort und fuhr eine weite Kurve statt zu bremsen.
+	var v0 = hyp(p.vx, p.vy)
+	if mi.m > 0.5 and v0 > 2.5 and (mi.x * p.vx + mi.y * p.vy) / (mi.m * v0) < -0.45 and not (p.tk >= 0) and ball.owner != p:
+		p.sprinting = false
+		skate_to(p, -p.vx / v0 * 0.5, -p.vy / v0 * 0.5, dt, p.max_s)
+		return
 	if mi.m > 0.15 and not (p.spin_t > 0) and not (p.tk >= 0):
 		var tx = mi.x / mi.m; var ty = mi.y / mi.m
 		p.fx += (tx - p.fx) * min(1.0, dt * 12); p.fy += (ty - p.fy) * min(1.0, dt * 16)

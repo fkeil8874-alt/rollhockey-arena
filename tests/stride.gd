@@ -8,6 +8,7 @@ var rend := true
 var p
 var pm
 var start_mode := false
+var mode := ""
 class Cam extends Node:
 	var tree
 	func _process(_dt): tree._cam()
@@ -17,7 +18,7 @@ func _cam() -> void:
 	c.position = Vector3(p.x + 0.3, 0.9, p.y + 4.8); c.look_at(Vector3(p.x + 0.3, 0.7, p.y)); c.fov = 42
 func _initialize():
 	var a = OS.get_cmdline_user_args(); out = a[0]; if a.size() > 1: rend = a[1] == "1"
-	if a.size() > 2: start_mode = a[2] == "start"
+	if a.size() > 2: start_mode = a[2] == "start"; mode = a[2]
 	main = load("res://main.tscn").instantiate(); root.add_child(main)
 	var cn = Cam.new(); cn.tree = self; cn.process_priority = 1000; root.add_child(cn)
 func _ang(sk, a, b, c) -> float:
@@ -29,20 +30,25 @@ func _process(_dt):
 	if f == 10: main.ui._start()
 	if f < 40: RenderingServer.render_loop_enabled = false; return false
 	if f == 40:
-		p = s.controlled; p.x = 6; p.y = s.H / 2 + 3; p.fx = 1; p.fy = 0
+		p = s.controlled; p.x = (30.0 if mode == "back" else 6.0); p.y = s.H / 2 + 3; p.fx = 1; p.fy = 0
 		for m in s.players:
 			if m != p and not m.is_goalie: m.x = 3; m.y = 2
 		for n in main.find_children("*", "", true, false):
 			if n.get("p") == p and n.get("sk") != null: pm = n
 		main.ui.visible = false; main.touch.visible = false
+	if s.controlled != p: s.set_controlled(p)
 	main.touch.move = Vector2(1, 0)
 	if start_mode and f < 100: main.touch.move = Vector2.ZERO; p.vx = 0; p.vy = 0
+	if mode == "brake" and f >= 112: main.touch.move = Vector2(-1, 0)
+	if mode == "back" and f >= 60:
+		# Rückwärts: Verteidiger schaut nach vorn (+x), fährt nach hinten (-x)
+		main.touch.move = Vector2.ZERO; p.vx = -4.0; p.vy = 0.6 * sin(f * 0.05); p.fx = 1; p.fy = 0; p.watch = true; s.ball.owner = null; s.ball.x = p.x + 7; s.ball.y = p.y; s.ball.vx = 0; s.ball.vy = 0
 	RenderingServer.render_loop_enabled = rend and f >= 100
 	if f >= 100 and pm != null:
 		var sk = pm.sk
 		var kl = _ang(sk, "LeftUpLeg", "LeftLeg", "LeftFoot")
 		var kr = _ang(sk, "RightUpLeg", "RightLeg", "RightFoot")
 		var hy = rad_to_deg(sk.get_bone_pose_rotation(sk.find_bone("Hips")).get_euler().y)
-		print("ST %d v=%.1f kneeL=%.0f kneeR=%.0f hipYaw=%.1f eff=%.2f start=%.2f" % [f, sqrt(p.vx * p.vx + p.vy * p.vy), kl, kr, hy, p.effort, pm.start_k])
+		print("ST %d v=%.1f kneeL=%.0f kneeR=%.0f hipYaw=%.1f eff=%.2f start=%.2f stop=%.2f back=%.2f" % [f, sqrt(p.vx * p.vx + p.vy * p.vy), kl, kr, hy, p.effort, pm.start_k, pm.stop, pm.back_k])
 		if rend: root.get_viewport().get_texture().get_image().save_jpg("%s/s%03d.jpg" % [out, f - 100], 0.9)
 	return f >= 160

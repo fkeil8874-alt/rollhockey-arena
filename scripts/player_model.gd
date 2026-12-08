@@ -577,6 +577,10 @@ func update_pose(dt: float, now: float) -> void:
 	if p.fb_t > 0: stop_side = p.fb_side
 	stop = clamp(stop + (dt * 6 if stopping else -dt * 3), 0.0, 1.0)
 	var roll_t = (-pant * 0.3) if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
+	if stop > 0.05 and sp > 0.3:
+		# Seitbremsung: der ganze Körper lehnt sich gegen die Rutschrichtung (wie in eine enge Kurve), sonst kippt man
+		var vr = (p.vx * R.x + p.vy * R.z) / sp
+		roll_t = L3(roll_t, clamp(atan2(-vr * 8.5, 9.81) * 0.9, -0.5, 0.5), stop)
 	roll += (roll_t - roll) * min(1.0, dt * 6)
 	# Körpertäuschung: schneller Seitenwechsel (Zieher, Haken, Richtungswechsel ohne Ball) -> erst Schulter zur einen,
 	# dann explosiv zur anderen Seite (Lehrunterlage: Finte zur Gegenseite des Verteidigers, mit Tempo-/Richtungswechsel)
@@ -614,6 +618,7 @@ func update_pose(dt: float, now: float) -> void:
 	if not p.is_goalie:
 		if glide_k < 0.5: amp = max(amp, 0.38 * clamp((sp - 0.4) / 3.0, 0.0, 1.0))
 		freq = max(freq, sp / 4.3)
+		if back_k > 0.3: freq = max(freq, 0.9 + sp / 3.2); amp = max(amp, 0.5 * back_k * clamp(sp / 2.5, 0.3, 1.0))
 	if amp > 0.04: ph += TAU * freq * dt
 	var hip_y: float; var lean: float
 	var feet = []
@@ -628,9 +633,9 @@ func update_pose(dt: float, now: float) -> void:
 		# Höhe als Anteil der eigenen Beinlänge (Hüftgelenk über Knöchel), gemessen per Pose-Erkennung an echten Spielern
 		# (Training Lloret in Zeitlupe, Barça–Liceo): aktive Haltung median 0,77, Kniewinkel ~120°/146°, Rumpf ~45° vor.
 		# Vorher saßen unsere Spieler mit 0,65 / Knie 80° viel zu tief.
-		var hr = 0.8 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.05 * stop - 0.07 * cw
+		var hr = 0.8 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.13 * stop - 0.07 * cw
 		lean = 0.68 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
-		lean = lean * (1 - stop) + 0.35 * stop + 0.05 * cw + 0.15 * swing
+		lean = lean * (1 - stop) + 0.5 * stop + 0.05 * cw + 0.15 * swing
 		if ctrl_charge and ctype == "slap": lean += 0.42 * clamp((cw - 0.3) / 0.7, 0.0, 1.0)      # tief über den Ball beim Ausholen
 		# Schlenzer (Lehrvideo Escuela de Hockey Patín, „chafado“): Oberkörper fast waagerecht, sehr breiter Stand, Kelle am Boden hinten
 		if ctrl_charge and ctype == "wrist": lean += 0.38 * cw; hr -= 0.05 * cw
@@ -645,7 +650,7 @@ func update_pose(dt: float, now: float) -> void:
 		# Rückwärts: Blick zum Ball/Gegner, Bewegung nach hinten -> symmetrischer Abdruck (Acht), Knie tief, Rumpf aufrechter
 		var vdot = p.vx * F.x + p.vy * F.z
 		back_k += ((1.0 if (vdot < -0.6 and sp > 1.0) else 0.0) - back_k) * min(1.0, dt * 6)
-		hr -= 0.04 * back_k; lean = L3(lean, 0.55, back_k * 0.6)
+		hr -= 0.06 * back_k; lean = L3(lean, 0.55, back_k * 0.6)
 		# Körperkontakt-Abwehr (OK Academy, Eloi Mitjans): Ballführer schirmt mit dem Rücken ab -> freie Hand an Rücken/Hüfte,
 		# Schläger einhändig tief zum Ball
 		var ct = 0.0
@@ -706,11 +711,15 @@ func update_pose(dt: float, now: float) -> void:
 				fy += 0.07 * lf; fx += 0.08 * lf; fz = L3(fz, s * 0.12, lf)
 			if shield_k > 0.01: fz += s * 0.12 * shield_k; fx += (0.08 if s * float(p.hand) < 0 else -0.06) * shield_k
 			# Seitbremsung (Lehrunterlage): Schuhe parallel, 10–15 cm auseinander, alle acht Rollen am Boden
-			fx = L3(fx, 0.12 if s < 0 else -0.1, stop); fz = L3(fz, s * 0.17, stop); fy *= 1.0 - stop
+			fx = L3(fx, 0.14 if s < 0 else -0.14, stop); fz = L3(fz, s * 0.2, stop); fy *= 1.0 - stop
 			if back_k > 0.01:
 				# Rückwärts (Coimbra-Lehrunterlage): beide Füße gleichzeitig nach außen und zurück, Acht, knapp über Schulterbreite
-				var bph = sin(ph)
-				fx = L3(fx, -0.04 + 0.07 * cos(ph), back_k); fz = L3(fz, s * (0.2 + 0.13 * max(0.0, bph)), back_k); fy *= 1.0 - back_k
+				# C-Schnitt: abwechselnd drückt ein Fuß im Bogen nach außen und vorn ab (Knie streckt), dann kommt er unter den Körper zurück
+				var bp = fmod(ph / TAU + (0.0 if s > 0 else 0.5), 1.0)
+				var cpush = 0.5 - 0.5 * cos(bp * TAU)      # durchgehend glatt: raus und wieder rein, ohne Sprung
+				var bx2 = 0.02 + 0.24 * cpush; var bz2 = s * (0.17 + 0.28 * cpush)
+				var by2 = 0.04 * max(0.0, -sin(bp * TAU))      # beim Zurückholen leicht angehoben
+				fx = L3(fx, bx2, back_k); fz = L3(fz, bz2, back_k); fy = L3(fy, by2, back_k)
 			var st = max(cw, swing)
 			if st > 0:
 				var wide = 1.25 if (ctype == "wrist" or swing_type == "wrist") else 1.0
@@ -781,7 +790,7 @@ func update_pose(dt: float, now: float) -> void:
 	var pel = Vector3.ZERO
 	if not p.is_goalie:
 		# Bei jedem Schritt wandert das Becken über das Gleitbein, weg vom Abdruckbein (rechtes Bein drückt in Phase 0..0,62)
-		pel = w2l(0.0, 0.0, sin(ph + 0.3) * 0.13 * A * (1.0 - stop) * (1.0 - back_k))
+		pel = w2l(0.0, 0.0, sin(ph + 0.3) * 0.13 * A * (1.0 - stop) * (1.0 - back_k) - sin(ph) * 0.07 * back_k)
 	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z) + MMi.basis * pel)
 	if not p.is_goalie:
 		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
