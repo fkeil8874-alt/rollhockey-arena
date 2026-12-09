@@ -16,8 +16,9 @@ func _initialize():
 		if tot > prev_shots:
 			prev_shots = tot
 			if track != null: res.other += 1
-			track = {"t": 0.0, "shooter": s.ball.last_touch, "team": s.ball.last_touch.team}
-		if track != null:
+			var sh_ = s.ball.owner if s.ball.owner != null else s.ball.last_touch
+			track = {"t": 0.0, "shooter": sh_, "team": sh_.team}
+		if track != null and not (s.ball.owner == track.shooter and track.shooter.ds != null):
 			track.t += 1.0 / 60.0
 			var b = s.ball
 			if b.last_touch != track.shooter and b.last_touch != null:

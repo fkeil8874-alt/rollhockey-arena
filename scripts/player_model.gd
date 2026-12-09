@@ -58,6 +58,11 @@ var a_cent := 0.0         # Querbeschleunigung aus der tatsächlichen Bahn (m/s�
 var stop = 0.0
 var stop_side = 1.0
 var swing = 0.0
+var shot_w := 0.0          # Gewicht der Schussbewegung (0 = normale Haltung, 1 = Schusskurve)
+var shot_ph := 0.0         # Phase: 0 Grundhaltung -> 1 Ausholen oben -> 2 Treffpunkt -> 3 Ende Durchschwung
+var shot_type := "slap"
+var last_ds := 0
+var ball_imp = null         # Ballposition (Körperraum) beim Treffen, für den Abschwung
 var swing_type = "wrist"
 var swing_side = 1.0
 var last_swing = 0
@@ -574,6 +579,50 @@ func _stick_comfort(tx: float, ty: float, tz: float, bx: float, by: float, bz: f
 	for k in 5: st_off[k] += (o[k] - st_off[k]) * min(1.0, dt * 12.0)
 	return st_off
 
+# ---- Schuss-Zeitkurven aus der Videoanalyse (Zeitlupe Rollhockey-Schlagschuss 200–800 fps, Gaby Cairo „Remates“,
+# „Escup o tiro de muñeca“). Je Schlüsselbild: Phase, Kelle x/y/z, Schlägerende-Ziel relativ zur Schulter x/y/z,
+# (Schlägerende so, dass es eine Schlägerlänge ~1 m von der Kelle liegt), Rumpfbeuge (+), Rumpfdrehung (+ = weg vom Ziel), Gewicht vor/zur Seite, Hüfte tiefer (-), hinteres Bein hoch.
+# z positiv = Schlägerseite. Phase 0 Grundhaltung, 1 höchster Punkt beim Ausholen, 2 Treffpunkt, 3 Ende.
+const SHOT_KEYS = {
+	"slap": [
+		[0.00, 0.80, 0.02, 0.20, -0.20, -0.15, 0.05, 0.15, 0.00, 0.00, 0.00, -0.02, 0.00],
+		[0.45, -0.45, 0.80, 0.85, -0.15, -0.15, 0.30, 0.25, 0.35, -0.06, 0.06, -0.04, 0.00],
+		[1.00, -0.10, 1.93, 0.60, -0.10, 0.05, 0.35, 0.32, 0.55, -0.10, 0.10, -0.05, 0.00],
+		[1.50, -0.05, 0.45, 0.95, -0.05, -0.20, 0.25, 0.55, 0.30, -0.02, 0.04, -0.08, 0.00],
+		[2.00, 0.90, 0.02, 0.15, -0.10, -0.20, 0.00, 0.72, 0.00, 0.12, -0.05, -0.11, 0.05],
+		[2.30, 0.85, 1.80, -0.80, 0.10, 0.05, -0.25, 0.35, -0.45, 0.16, -0.08, -0.07, 0.35],
+		[2.65, 0.35, 2.03, -0.82, 0.00, 0.15, -0.30, 0.22, -0.55, 0.14, -0.08, -0.05, 0.30],
+		[3.00, 0.85, 0.90, -0.75, -0.05, -0.05, -0.15, 0.15, -0.30, 0.08, -0.04, -0.03, 0.05]],
+	"wrist": [
+		[0.00, 0.80, 0.02, 0.20, -0.20, -0.15, 0.05, 0.15, 0.00, 0.00, 0.00, -0.02, 0.00],
+		[0.50, 0.00, 0.02, 0.45, 0.00, -0.15, 0.15, 0.35, 0.30, -0.05, 0.06, -0.05, 0.00],
+		[1.00, -0.45, 0.02, 0.45, -0.25, -0.25, 0.20, 0.45, 0.45, -0.10, 0.10, -0.08, 0.00],
+		[1.50, 0.25, 0.02, 0.32, 0.15, -0.18, 0.10, 0.45, 0.20, 0.00, 0.04, -0.09, 0.00],
+		[2.00, 0.90, 0.02, 0.12, 0.10, -0.15, 0.00, 0.42, -0.10, 0.10, -0.03, -0.08, 0.00],
+		[2.35, 1.35, 0.45, -0.20, 0.15, 0.00, -0.05, 0.32, -0.35, 0.14, -0.05, -0.06, 0.12],
+		[3.00, 1.10, 0.25, -0.15, 0.00, -0.05, -0.05, 0.22, -0.20, 0.08, -0.02, -0.03, 0.00]],
+	"pass": [
+		[0.00, 0.80, 0.02, 0.20, -0.20, -0.15, 0.05, 0.15, 0.00, 0.00, 0.00, -0.02, 0.00],
+		[1.00, 0.15, 0.02, 0.60, -0.05, -0.15, 0.15, 0.25, 0.30, -0.04, 0.06, -0.04, 0.00],
+		[2.00, 0.90, 0.02, 0.12, -0.05, -0.18, 0.00, 0.30, 0.00, 0.08, -0.02, -0.06, 0.00],
+		[2.40, 1.20, 0.15, -0.10, 0.10, -0.12, -0.05, 0.25, -0.20, 0.10, -0.03, -0.05, 0.00],
+		[3.00, 1.05, 0.05, 0.00, 0.00, -0.15, 0.00, 0.20, -0.10, 0.06, -0.02, -0.03, 0.00]]}
+
+# Catmull-Rom zwischen den Schlüsselbildern: glatte Bögen (Kelle fliegt im Bogen, nicht auf geraden Linien)
+func _shot_key(type: String, ph: float) -> Array:
+	var K: Array = SHOT_KEYS.get(type, SHOT_KEYS["slap"])
+	ph = clamp(ph, 0.0, 3.0)
+	var j = 0
+	while j < K.size() - 2 and ph > K[j + 1][0]: j += 1
+	var k0 = K[max(j - 1, 0)]; var k1 = K[j]; var k2 = K[j + 1]; var k3 = K[min(j + 2, K.size() - 1)]
+	var u = clamp((ph - k1[0]) / max(0.001, k2[0] - k1[0]), 0.0, 1.0)
+	var u2 = u * u; var u3 = u2 * u
+	var out = []
+	for c in range(1, 13):
+		var p0 = k0[c]; var p1 = k1[c]; var p2 = k2[c]; var p3 = k3[c]
+		out.append(0.5 * (2.0 * p1 + (p2 - p0) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * u3))
+	return out
+
 func dir_w(x: float, y: float, z: float) -> Vector3: return F * x + U * y + R * z
 func l2w(x: float, y: float, z: float) -> Vector3: return global_position + F * x + U * y + R * z
 
@@ -669,7 +718,24 @@ func update_pose(dt: float, now: float) -> void:
 	if wind_on and not ot_on: cw = clamp(p.wind.t / max(0.01, p.wind.dur), 0.0, 1.0) * (1.0 if ctype == "slap" else 0.8)
 	if ot_on: cw = clamp((1.4 - p.ot.t) / 0.35, 0.0, 1.0) * (0.75 if ctype == "slap" else 0.65)
 	if p.swing_count != last_swing:
-		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type; swing_side = -1.0 if p.carry < -0.15 else 1.0
+		last_swing = p.swing_count; swing = 1.0; swing_type = p.swing_type
+		if p.ds_count == last_ds: swing_side = -1.0 if p.carry < -0.15 else 1.0
+	# ---- Schussbewegung als Zeitkurve (Zeitlupe Rollhockey: Ausholen -> Abschwung -> Treffpunkt -> Durchschwung) ----
+	if p.ds_count != last_ds:
+		last_ds = p.ds_count; swing_side = -1.0 if p.carry < -0.15 else 1.0
+	var ds_on = p.ds != null
+	var sk_ph := -1.0; var sk_type = ctype
+	if ds_on: sk_ph = 1.0 + clamp(p.ds.t / max(0.01, p.ds.dur), 0.0, 1.0); sk_type = p.ds.type
+	elif swing > 0: sk_ph = 2.0 + (1.0 - swing); sk_type = swing_type
+	elif ctrl_charge: sk_ph = cw; sk_type = ctype
+	if sk_ph >= 0.0:
+		if shot_w < 0.01 or sk_ph >= shot_ph - 0.05 or sk_ph < 1.0: shot_ph = sk_ph
+		shot_type = sk_type; shot_w = min(1.0, shot_w + dt * (10.0 if sk_ph < 1.0 else 30.0))
+	else: shot_w = max(0.0, shot_w - dt * 3.0)
+	var shot_on = shot_w > 0.01 and not p.is_goalie
+	var SK = _shot_key(shot_type, shot_ph) if shot_on else []
+	var sws = ((-1.0 if p.carry < -0.15 else 1.0) if (ctrl_charge and not ds_on and swing <= 0) else swing_side)
+	var sgn_side = sws * float(p.hand)
 	var stopping = not p.is_goalie and p.brake > 0.45 and sp > 2.2
 	if stopping and abs(p.lat_a) > 0.5: stop_side = sign(p.lat_a)
 	if p.fb_t > 0: stop_side = p.fb_side
@@ -718,7 +784,7 @@ func update_pose(dt: float, now: float) -> void:
 	yaw += wrap_pi(yaw_t - yaw) * min(1.0, dt * (18.0 if swing > 0 or p.tk >= 0 or p.spin_t > 0 else 9.0))
 	F = Vector3(cos(yaw), 0, -sin(yaw)); R = Vector3(-F.z, 0, F.x)
 	rotation = Vector3(0, atan2(F.x, F.z), 0)
-	swing = max(0.0, swing - dt * 2.6)
+	swing = max(0.0, swing - dt * 1.9)      # Durchschwung + Zurückkommen ~0,53 s
 	for n in BN: sk.set_bone_pose_rotation(B[n], rq[n])
 	for fi in finger_rest: sk.set_bone_pose_rotation(fi[0], fi[1])
 	if p.is_goalie and GK_NEW and USE_MH:
@@ -745,19 +811,17 @@ func update_pose(dt: float, now: float) -> void:
 		# Rollhockey-Grundhaltung: tiefe Knie, Oberkörper 45-55° vor, Schulter-Knie-Zehe auf einer Linie
 		# Haltung je Situation (YouTube-Analyse echter Spiele): ohne Ball beim Gleiten deutlich aufrechter,
 		# mit Ball tiefer, im Zweikampf am tiefsten; nie ganz gestreckt
-		var has_ball = 1.0 if ball.owner == p else 0.0
+		var has_ball = max(1.0 if ball.owner == p else 0.0, shot_w)     # im Schuss/Durchschwung Haltung wie mit Ball
 		var relax_t = clamp(1.0 - eff * 1.7, 0.0, 1.0) * (1.0 - has_ball) * (1.0 - def_k)
 		relax += (relax_t - relax) * min(1.0, dt * 2.5)
 		# Höhe als Anteil der eigenen Beinlänge (Hüftgelenk über Knöchel), gemessen per Pose-Erkennung an echten Spielern
 		# (Training Lloret in Zeitlupe, Barça–Liceo): aktive Haltung median 0,77, Kniewinkel ~120°/146°, Rumpf ~45° vor.
 		# Vorher saßen unsere Spieler mit 0,65 / Knie 80° viel zu tief.
-		var hr = 0.82 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.13 * stop - 0.07 * cw
+		var hr = 0.82 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.13 * stop
 		lean = 0.62 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
-		lean = lean * (1 - stop) + 0.5 * stop + 0.05 * cw + 0.15 * swing
-		if ctrl_charge and ctype == "slap": lean += 0.42 * clamp((cw - 0.3) / 0.7, 0.0, 1.0)      # tief über den Ball beim Ausholen
-		# Schlenzer (Lehrvideo Escuela de Hockey Patín, „chafado“): Oberkörper fast waagerecht, sehr breiter Stand, Kelle am Boden hinten
-		if ctrl_charge and ctype == "wrist": lean += 0.38 * cw; hr -= 0.05 * cw
-		if swing > 0 and swing_type == "wrist": lean += 0.2 * swing
+		lean = lean * (1 - stop) + 0.5 * stop
+		# Schuss: Rumpfbeuge aus der Zeitkurve (am tiefsten im Treffpunkt)
+		if shot_on: lean += SK[6] * shot_w
 		lean = min(lean, 1.3)
 		# Abwehr gegen den Ballführer: tiefer, Gewicht vorn, Schläger flach am Boden vor dem Gegner
 		var bo = sim.ball.owner
@@ -841,17 +905,19 @@ func update_pose(dt: float, now: float) -> void:
 				var bx2 = 0.02 + 0.24 * cpush; var bz2 = s * (0.17 + 0.28 * cpush)
 				var by2 = 0.04 * max(0.0, -sin(bp * TAU))      # beim Zurückholen leicht angehoben
 				fx = L3(fx, bx2, back_k); fz = L3(fz, bz2, back_k); fy = L3(fy, by2, back_k)
-			var st = max(cw, swing)
-			if st > 0:
-				var wide = 1.25 if (ctype == "wrist" or swing_type == "wrist") else 1.0
-				fx = L3(fx, (0.32 if s < 0 else -0.22) * wide, st); fz = L3(fz, (-0.28 if s < 0 else 0.3) * wide, st); fy *= 1 - st
+			if shot_on:
+				# Schussstand: hinteres Bein auf der Schlägerseite, breit; im Durchschwung hebt das hintere Bein nach hinten ab
+				var wide = 1.25 if shot_type == "wrist" else 1.0
+				var is_back = (s > 0) == (sgn_side > 0)
+				fx = L3(fx, (-0.24 if is_back else 0.3) * wide, shot_w); fz = L3(fz, s * 0.29 * wide, shot_w); fy *= 1 - shot_w
+				if is_back: fy += SK[11] * shot_w; fx -= SK[11] * 0.7 * shot_w
 			# Gleiten (Videoanalyse): ~90 % Gewicht auf dem vorderen Bein, das andere locker leicht dahinter
 			if glide_k > 0.01:
 				var lead = 1.0 if (s > 0) == (p.num % 2 == 0) else -1.0
 				fx += glide_k * (0.1 if lead > 0 else -0.14); fz = L3(fz, s * 0.12, glide_k)
 			feet.append([fx, 0.17 + fy, fz])
 		if fs == null: fs = [feet[0].duplicate(), feet[1].duplicate()]
-		var kf = min(1.0, dt * (20.0 if swing > 0 or ctrl_charge else 16.0))
+		var kf = min(1.0, dt * (26.0 if shot_on else 16.0))
 		for i in 2:
 			for j in 3: fs[i][j] += (feet[i][j] - fs[i][j]) * kf
 			feet[i] = fs[i].duplicate()
@@ -883,7 +949,7 @@ func update_pose(dt: float, now: float) -> void:
 			var f = []
 			for j in 3: f.append(L3(L3(st[j], kd[j], kn), pt[j], pk))
 			feet.append(f)
-	var kS = min(1.0, dt * 8)
+	var kS = min(1.0, dt * (22.0 if shot_on else 8.0))     # im Schuss schnell genug für den Abschwung (0,1 s)
 	if hip_s == null: hip_s = hip_y; lean_s = lean
 	hip_s += (hip_y - hip_s) * kS; lean_s += (lean - lean_s) * kS; hip_y = hip_s; lean = lean_s
 	var cel_t = 0.0
@@ -902,9 +968,10 @@ func update_pose(dt: float, now: float) -> void:
 	if cel > 0: hip_y += 0.06 * cel; lean *= 1 - 0.7 * cel
 	elif cel < 0: lean += 0.25 * (-cel)
 	# Gewichtsverlagerung beim Schuss: Ausholen = tief ins hintere Bein, Abschluss = nach vorn aufs vordere
-	var shift_x = -0.13 * cw + 0.18 * swing; var shift_z = 0.12 * cw - 0.1 * swing
+	# Gewicht: beim Ausholen aufs hintere Bein, im Treffpunkt und Durchschwung aufs vordere; Knie tiefer im Treffpunkt
+	var shift_x = SK[8] * shot_w if shot_on else 0.0; var shift_z = SK[9] * sgn_side * shot_w if shot_on else 0.0
 	if p.is_goalie: shift_z = -pant * 0.14
-	if not p.is_goalie: hip_y += -0.04 * cw + 0.03 * sin(min(1.0, swing) * PI)
+	if shot_on: hip_y += SK[10] * shot_w
 	var idle = clamp(1.0 - sp / 1.2, 0.0, 1.0)
 	var sway = (sin(now * 1.3 + p.num) * 0.025 * idle if not p.is_goalie else 0.0) + (-feint_side * 0.12 * sin((1.0 - feint_t / 0.4) * TAU) if feint_t > 0 else 0.0)
 	model.position = w2l(shift_x, 0, shift_z + roll * 0.3 + sway)
@@ -936,9 +1003,9 @@ func update_pose(dt: float, now: float) -> void:
 		# R5: Schuss/Pass als Kette von innen nach außen: Becken reagiert zuerst, die Brust folgt dem Becken,
 		# der Schläger folgt der Brust (Glättung der Schlägerziele)
 		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)
-		var tw = 0.5 * cw * wsx * (1.25 if ctype == "slap" else 1.0) - 0.55 * sin(min(1.0, swing) * PI * 0.5) * wsx * (1.0 if swing_type == "slap" else 0.6)
-		tw_pel += (tw - tw_pel) * min(1.0, dt * 22.0)
-		tw_ch += (tw_pel - tw_ch) * min(1.0, dt * 15.0)
+		var tw = SK[7] * sgn_side * shot_w if shot_on else 0.0
+		tw_pel += (tw - tw_pel) * min(1.0, dt * (34.0 if shot_on else 22.0))
+		tw_ch += (tw_pel - tw_ch) * min(1.0, dt * (26.0 if shot_on else 15.0))
 		pel_yaw += tw_pel * 0.35; chest += tw_ch * 0.75
 		chest_s += (chest - chest_s) * min(1.0, dt * 16.0)
 	if not p.is_goalie:
@@ -1043,32 +1110,18 @@ func update_pose(dt: float, now: float) -> void:
 		# Bremsen: Schläger und Arme nach vorn in Fahrtrichtung als Gegengewicht zum Zurücklehnen
 		if stop > 0.05 and ball.owner != p:
 			bx = L3(bx, 1.2, stop); tx = L3(tx, sh_x + 0.38, stop); ty = L3(ty, hip_y + 0.12, stop)
-		if ctrl_charge and ctype == "wrist" and not (fk > 0.05):
-			# Chafado: Kelle bleibt am Boden und startet hinter dem hinteren Rollschuh, Hände tief auf Kniehöhe
-			bx = L3(bx, -0.5, cw); by = 0.02; bz = L3(bz, ws * 0.42, cw); tx = L3(tx, sh_x + 0.12, cw); ty = L3(ty, hip_y - 0.05, cw); tz = L3(tz, ws * 0.2, cw)
-		elif ctrl_charge and ctype == "pass" and not (fk > 0.05):
-			# Pass (geschleift): kurzes Ausholen flach am Boden neben den hinteren Rollschuh
-			bx = L3(bx, 0.15, cw); by = 0.02; bz = L3(bz, ws * 0.55, cw); tx = L3(tx, sh_x + 0.2, cw); ty = L3(ty, hip_y + 0.05, cw); tz = L3(tz, ws * 0.12, cw)
-		elif ctrl_charge:
-			var wr = min(1.0, cw / 0.3); var sl2 = clamp((cw - 0.3) / 0.7, 0.0, 1.0)
-			bx = L3(bx, -0.38, wr); bz = L3(bz, ws * 0.45, wr); tx = L3(tx, sh_x + 0.05, wr); ty = L3(ty, hip_y + 0.32, wr); tz = L3(tz, ws * 0.02, wr)
-			if sl2 > 0:
-				# Rollhockey-Schlagschuss (OK-Liga-Zeitlupe): Schläger fast senkrecht über den Kopf, Hände auf Kopfhöhe
-				# seitlich am Körper, Kelle oben; Oberkörper tief über dem Ball (siehe lean)
-				bx = L3(bx, sh_x - 0.08, sl2); by = L3(by, sh_y + 0.9, sl2); bz = L3(bz, ws * 0.36, sl2)
-				tx = L3(tx, sh_x + 0.04, sl2); ty = L3(ty, sh_y - 0.06, sl2); tz = L3(tz, ws * 0.26, sl2)
-		if swing > 0:
-			var f = sin(min(1.0, swing) * PI * 0.5); var slap = swing_type == "slap"
-			if swing_type == "pass":
-				# Pass: kurzer, flacher Durchzug, Kelle zeigt danach auf den Mitspieler (Kelle bleibt tief)
-				bx = L3(bx, 1.12, f); by = L3(by, 0.22, f); bz = L3(bz, -ws * 0.1, f)
-			else:
-				# Schuss: Durchschwung hoch – Handgelenkschuss bis Schulterhöhe, Schlagschuss darüber
-				if slap: bx = L3(bx, 1.15, f); by = L3(by, min(1.3, sh_y), f); bz = L3(bz, -ws * 0.35, f)
-				else:
-					# Chafado: der Schläger folgt dem Ball bis zur vollen Streckung, Handgelenk-Schnapp hebt die Kelle nur auf Kniehöhe
-					var f2 = clamp((f - 0.45) / 0.55, 0.0, 1.0)
-					bx = L3(bx, 1.35, f); by = L3(0.02, 0.5, f2); bz = L3(bz, -ws * 0.25, f); tx = L3(tx, sh_x + 0.3, f); ty = L3(ty, hip_y + 0.1, f)
+		if shot_on:
+			# Schläger aus der Zeitkurve: Kelle (b) und Schlägerende-Ziel (t, relativ zur Schulter); z zur Schlägerseite
+			bx = L3(bx, SK[0], shot_w); by = L3(by, SK[1], shot_w); bz = L3(bz, SK[2] * sws, shot_w)
+			tx = L3(tx, sh_x + SK[3], shot_w); ty = L3(ty, sh_y + SK[4], shot_w); tz = L3(tz, SK[5] * sws, shot_w)
+			# Abschwung bis kurz nach dem Treffen: Kelle läuft auf den echten Ball zu (Ball liegt je nach Führung unterschiedlich weit vorn)
+			var bk = clamp(1.0 - abs(shot_ph - 2.0) / 0.55, 0.0, 1.0) if shot_ph >= 1.45 else 0.0
+			if bk > 0.0 and (ball.owner == p or p.ds != null or shot_ph < 2.1):
+				if shot_ph < 2.0 or ball_imp == null:
+					var dbw = Vector3(ball.x, 0.0, ball.y) - global_position; ball_imp = Vector3(dbw.dot(F), 0.0, dbw.dot(R))
+				bk = bk * bk * (3.0 - 2.0 * bk) * shot_w
+				bx = L3(bx, ball_imp.x - 0.05, bk); bz = L3(bz, ball_imp.z * h, bk)
+			if shot_ph < 1.4: ball_imp = null
 		if p.tk >= 0:
 			var u = min(1.0, p.tk / sim.TK[p.tk_kind].dur)
 			if p.tk_kind == "poke":
@@ -1086,24 +1139,26 @@ func update_pose(dt: float, now: float) -> void:
 		bz += sin(ph) * 0.07 * A; bx += cos(ph) * 0.04 * A; tz += sin(ph) * 0.05 * A * (1.0 - one_k)
 	# Kelle flach am Boden: Schaft steht dann 40° (= 180° - Lie 140°) über dem Boden, die Hände sitzen tief
 	if not p.is_goalie and not (p.tk >= 0):
-		var nw = (1.0 - cw) * (1.0 - min(1.0, swing * 3.0))
+		var nw = 1.0 - shot_w
 		if nw > 0.01:
 			var hdist = Vector2(bx - tx, bz - tz).length()
 			ty = L3(ty, by + tan(PI - stick_lie + 0.05) * max(hdist, 0.35), nw)
 	if cel > 0.05:
 		tx = L3(tx, sh_x + 0.15, cel); ty = L3(ty, sh_y + 0.75, cel); tz = L3(tz, -0.1 * h, cel); bx = L3(bx, 0.25, cel); by = L3(by, sh_y + 0.35, cel); bz = L3(bz, 0.45 * h, cel)
-	var fast = swing > 0 or p.tk >= 0 or ctrl_charge
+	var fast = shot_on or p.tk >= 0
 	var tgt = [tx, ty, tz, bx, by, bz]
 	if skv == null: skv = tgt.duplicate(); skvel = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 	# Feder zweiter Ordnung statt reinem Nachziehen: beim Schuss leicht unterdämpft (Schläger schwingt über und
 	# pendelt zurück, Durchschwung), sonst fast kritisch gedämpft (ruhig, ohne Zittern)
-	var wn = (62.0 if swing > 0 else 40.0) if fast else 15.0; var zeta = 0.55 if swing > 0 else 0.85
+	# im Abschwung/Durchschwung sehr straff (Kelle pünktlich am Ball), danach leicht unterdämpft (Ausschwingen)
+	var swing_k = shot_on and shot_ph >= 1.0
+	var wn = (75.0 if swing_k else 40.0) if fast else 15.0; var zeta = 0.6 if swing_k else 0.85
 	for i in 6:
 		# implizit gerechnet: bei jeder Bildrate stabil (die einfache Rechnung schaukelte sich bei 30 fps auf)
 		skvel[i] = (skvel[i] + dt * wn * wn * (tgt[i] - skv[i])) / (1.0 + 2.0 * zeta * wn * dt + wn * wn * dt * dt)
 		skv[i] += skvel[i] * dt
 	tx = skv[0]; ty = skv[1]; tz = skv[2]; bx = skv[3]; by = skv[4]; bz = skv[5]
-	if not p.is_goalie and cel < 0.3 and swing <= 0 and not ctrl_charge:
+	if not p.is_goalie and cel < 0.3 and not shot_on:
 		# Aufrechter Spieler -> Schläger steiler halten, damit das Schlägerende in lockerer Armhöhe liegt (Schulter minus
 		# ~0,40 m). Vorher lag es bis zu 57 cm unter der Schulter und der Arm hing gestreckt wie ein Stock.
 		var top_arm0 = "LeftArm" if int(h) == 1 else "RightArm"
@@ -1141,7 +1196,7 @@ func update_pose(dt: float, now: float) -> void:
 	var TT = heel + e1 * tl.x + e2 * tl.y
 	# Griff (Lehrvideo „agarre con los dedos bien cerrados“): obere Hand umschließt das Schlägerende, untere Hand gut
 	# ein Drittel tiefer; beim Schlenzer und bei der Annahme rutscht die untere Hand weiter nach unten
-	var low_d = 0.29 + 0.14 * (cw if ctype == "wrist" else 0.0) + 0.06 * rec_k
+	var low_d = 0.29 + (0.14 if shot_type == "wrist" else 0.12) * shot_w + 0.06 * rec_k
 	if p.is_goalie: low_d = 0.27
 	var top = TT - sdir * 0.04; var low = TT - sdir * low_d
 	var arms = [["LeftArm", "LeftForeArm", "LeftHand"], ["RightArm", "RightForeArm", "RightHand"]]

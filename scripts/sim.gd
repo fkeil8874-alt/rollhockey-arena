@@ -85,6 +85,8 @@ class P:
 	var swing_type := "wrist"
 	var wind = null          # Ausholen vor einem KI-Schuss: {t, dur, type, args}
 	var wind_dur := 0.0
+	var ds = null            # Abschwung: Schläger ist unterwegs zum Ball, der Ball fliegt erst beim Treffen {t, dur, type, args}
+	var ds_count := 0        # zählt Abschwünge (für Animation)
 
 class Ball:
 	var x := 20.0
@@ -474,7 +476,21 @@ func set_controlled(p) -> void:
 	if controlled != p: controlled = p; charging = false
 	switch_t = 0.8
 
+## Abschwung-Dauer bis zum Treffpunkt (Zeitlupenvideo Rollhockey-Schlagschuss: Schläger braucht vom höchsten Punkt
+## bis zum Ball rund 0,1 s). Erst dann verlässt der Ball den Schläger.
+const DS_T = {"slap": 0.1, "wrist": 0.08, "pass": 0.06}
+
 func shoot(p, dx: float, dy: float, sp: float, type := "", vh = null) -> void:
+	if p.ds != null: return
+	if p.is_goalie or not DS_ON:
+		_shoot_now(p, dx, dy, sp, type, vh); return
+	var ty = type if type != "" else ("slap" if sp > 17 else "wrist")
+	p.ds = {"t": 0.0, "dur": DS_T.get(ty, 0.08), "type": ty, "args": [dx, dy, sp, type, vh]}
+	p.swing_type = ty; p.ds_count += 1; p.fx = dx; p.fy = dy
+
+var DS_ON := true
+
+func _shoot_now(p, dx: float, dy: float, sp: float, type := "", vh = null) -> void:
 	if p.sq != null: sp *= 0.84 + 0.16 * min(1.0, p.sq.energy / 0.5)
 	ball.owner = null
 	ball.x = p.x + dx * (p.r + 0.3); ball.y = p.y + dy * (p.r + 0.3)
@@ -556,7 +572,8 @@ func do_pass(p, m, c := -1.0) -> void:
 	var spd = clamp(7 + d * 1.0, 9.0, 18.0)
 	if c >= 0: spd = clamp(spd * (0.62 + 0.75 * c), 6.0, 25.0)   # aufgeladen: von weichem Querpass bis Strich
 	shoot(p, dx / d, dy / d, spd, "pass")
-	ball.pass_target = m
+	if p.ds != null: p.ds["pt"] = m      # Ball fliegt erst beim Treffen; Ziel dann setzen
+	else: ball.pass_target = m
 
 func switch_player() -> void:
 	var best = null; var bd := 1e9
@@ -1820,6 +1837,13 @@ func update(dt: float) -> void:
 		if fh_taker.hold_time > 5.0: _fh_play(fh_taker)
 	for p in players:
 		p.pickup_cd -= dt; p.save_t -= dt
+		if p.ds != null:
+			p.ds.t += dt
+			if ball.owner != p or state != "play": p.ds = null
+			elif p.ds.t >= p.ds.dur:
+				var a2 = p.ds.args; var pt = p.ds.get("pt"); p.ds = null
+				_shoot_now(p, a2[0], a2[1], a2[2], a2[3], a2[4])
+				if pt != null: ball.pass_target = pt
 		if p.wind != null:
 			p.wind.t += dt
 			if ball.owner != p or state != "play": p.wind = null
