@@ -8,7 +8,7 @@ extends RefCounted
 const TIP := 0.10        # flaches Endstück am Boden (m)
 const CURVE_R := 0.32    # Radius des Bogens
 const CURVE_DEG := 50.0  # so weit dreht der Bogen bis in den Schaft
-const LEN := 1.0         # Gesamtlänge entlang der Außenkurve (Feldspieler)
+const LEN := 1.08        # Gesamtlänge entlang der Außenkurve (Feldspieler); Regel 90–115 cm. Vorher 1,0 m -> Arme mussten sich ganz durchstrecken
 const GK_LEN := 0.92
 
 static var cache := {}

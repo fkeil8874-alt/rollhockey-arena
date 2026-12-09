@@ -93,6 +93,11 @@ var cont_hp := Vector3.ZERO
 var mark_k := 0.0         # Abwehr ohne Ball: Schläger einhändig flach in der Passlinie
 var skvel = null          # Geschwindigkeit der Schläger-Feder (zweite Ordnung: schwingt leicht über und pendelt zurück)
 var free_p = null; var free_v := Vector3.ZERO     # Feder für den freien Arm
+var st_off = [0.0, 0.0, 0.0, 0.0, 0.0]   # geglättete Verschiebung (oben x,y,z / Kelle x,z) für bequeme Griffe
+var st_sol = [0.0, 0.0, 0.0, 0.0, 0.0]
+var reach_lean := 0.0      # zusätzliche Rumpfbeuge, damit die Hände den Schläger bequem erreichen
+var rel_k := 0.0           # untere Hand losgelassen (aufrecht, Schaft außer bequemer Reichweite)
+var low_s := 0.3           # geglättete Griffstelle der unteren Hand am Schaft
 var one_k := 0.0           # weicher Übergang einhändig <-> beidhändig (vorher sprang die Hand in einem Bild)
 var shield_k := 0.0       # Ballschutz: Gegner dicht am Ballführer -> breit, tief, Rumpf vor
 var rec_k := 0.0          # Annahme: Schläger senkrecht zum Ball
@@ -500,6 +505,75 @@ static func gear(name: String) -> Node3D:
 static var _gear_mats := {}
 
 static func w2l(x: float, y: float, z: float) -> Vector3: return Vector3(-z, y, x)
+# Schläger-Rahmen wie in der Pose: Ferse, Schaftrichtung, Schlägerende (Web-Koordinaten)
+func _stick_tt(tx: float, ty: float, tz: float, bx: float, by: float, bz: float) -> Array:
+	var hx = bx - tx; var hz = bz - tz; var hl = max(sqrt(hx * hx + hz * hz), 0.001); hx /= hl; hz /= hl
+	var heel = Vector3(bx - hx * 0.06, by, bz - hz * 0.06)
+	var sdir = (Vector3(tx, ty, tz) - heel).normalized()
+	var hd = Vector3(hx, 0, hz)
+	var hperp = hd - sdir * hd.dot(sdir)
+	hperp = hperp.normalized() if hperp.length() > 0.01 else Vector3(1, 0, 0)
+	var e1 = sdir * cos(stick_lie) + hperp * sin(stick_lie)
+	var e2 = sdir * sin(stick_lie) - hperp * cos(stick_lie)
+	return [heel + e1 * stick_top.x + e2 * stick_top.y, sdir]
+
+# Kosten einer Schlägerlage: Griffabstand jeder Hand zu ihrer Schulter außerhalb 0,30–0,40 m, Ende über Schulterhöhe,
+# und wie weit verschoben wurde (Kelle verschieben ist teuer, sie soll beim Ball bleiben)
+func _stick_cost(o: Array, base: Array, shT: Vector3, shL: Vector3, wl: float) -> float:
+	var r = _stick_tt(base[0] + o[0], base[1] + o[1], base[2] + o[2], base[3] + o[3], base[4], base[5] + o[4])
+	var TT: Vector3 = r[0]; var sd: Vector3 = r[1]
+	var c = 0.0
+	var dT = (TT - sd * 0.04 - shT).length()
+	# Griff ~8 cm vor dem Handgelenk (Handfläche am Schaft) -> Griffabstand 0,30–0,40 m heißt Ellbogen ~90–140°
+	c += pow(max(0.0, dT - 0.42), 2) * 60.0 + pow(max(0.0, 0.30 - dT), 2) * 60.0
+	if wl > 0.0:
+		# untere Hand: beste Stelle am Schaft zwischen 0,22 und 0,55 m unter dem Ende
+		var a = TT - sd * 0.22; var b = TT - sd * 0.55; var ab = b - a
+		var t = clamp((shL - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
+		var dL = (a + ab * t - shL).length()
+		c += wl * (pow(max(0.0, dL - 0.40), 2) * 60.0 + pow(max(0.0, 0.30 - dL), 2) * 60.0)
+	c += pow(max(0.0, TT.y - (shT.y - 0.12)), 2) * 40.0
+	# Schaft nicht steiler als ~55° (sonst hält der Spieler den Schläger wie einen Besenstiel)
+	c += pow(max(0.0, asin(clamp(sd.y, -1.0, 1.0)) - 0.96), 2) * 40.0
+	# Kelle bleibt vor dem Körper: zum Körper heranziehen kostet mehr als nach vorn schieben
+	c += 0.4 * (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]) + (8.0 if o[3] < 0.0 else 2.5) * o[3] * o[3] + 2.5 * o[4] * o[4]
+	return c
+
+func _stick_comfort(tx: float, ty: float, tz: float, bx: float, by: float, bz: float, h: float, dt: float) -> Array:
+	var top_arm = "LeftArm" if int(h) == 1 else "RightArm"; var low_arm = "RightArm" if int(h) == 1 else "LeftArm"
+	var a = to_local(_bone_world(top_arm)); var b = to_local(_bone_world(low_arm))
+	var shT = Vector3(a.z, a.y, -a.x); var shL = Vector3(b.z, b.y, -b.x)
+	var base = [tx, ty, tz, bx, by, bz]; var wl = 1.0 - one_k
+	var o = st_sol.duplicate()
+	# Rechenzeit sparen: jeder Spieler sucht nur jedes zweite Bild (versetzt), sonst gilt die letzte Lösung
+	if (Engine.get_process_frames() + get_instance_id()) % 2 == 0 or p == sim.controlled:
+		var c0 = _stick_cost(o, base, shT, shL, wl)
+		var lim = [0.4, 0.4, 0.4, 0.5, 0.35]
+		# ab der Lösung des letzten Bildes reichen kleine Schritte; die große Stufe nur, wenn die Lage schlecht ist
+		var steps = [0.1, 0.04, 0.02] if c0 > 0.3 else [0.04, 0.015]
+		for step in steps:
+			for k in 5:
+				var keep = o[k]
+				for sg in [-1.0, 1.0]:
+					o[k] = clamp(keep + sg * step, -lim[k], lim[k])
+					var c2 = _stick_cost(o, base, shT, shL, wl)
+					if c2 < c0: c0 = c2; keep = o[k]
+				o[k] = keep
+	st_sol = o
+	# untere Hand kommt bei aufrechtem Stand gar nicht bequem an den Schaft -> loslassen, Arm hängt locker (rel_k)
+	var r_ = _stick_tt(tx + o[0], ty + o[1], tz + o[2], bx + o[3], by, bz + o[4])
+	var pa = r_[0] - r_[1] * 0.22; var pb = r_[0] - r_[1] * 0.55; var pab = pb - pa
+	var dmin = (pa + pab * clamp((shL - pa).dot(pab) / pab.length_squared(), 0.0, 1.0) - shL).length()
+	var rel_t = clamp((dmin - 0.47) / 0.08, 0.0, 1.0)
+	rel_k += (rel_t - rel_k) * min(1.0, dt * 6.0)
+	# Kopplung Hand -> Rumpf: Reicht die obere (oder die greifende untere) Hand nicht bequem an den Schläger, beugt
+	# sich der Oberkörper im nächsten Bild etwas weiter vor, statt den Arm durchzustrecken
+	var dT_ = (r_[0] - r_[1] * 0.04 - shT).length()
+	var ex = max(0.0, dT_ - 0.42) + max(0.0, dmin - 0.42) * wl * (1.0 - rel_k)
+	reach_lean += (clamp(ex * 2.5, 0.0, 0.28) - reach_lean) * min(1.0, dt * 4.0)
+	for k in 5: st_off[k] += (o[k] - st_off[k]) * min(1.0, dt * 12.0)
+	return st_off
+
 func dir_w(x: float, y: float, z: float) -> Vector3: return F * x + U * y + R * z
 func l2w(x: float, y: float, z: float) -> Vector3: return global_position + F * x + U * y + R * z
 
@@ -848,6 +922,7 @@ func update_pose(dt: float, now: float) -> void:
 		chest = -sin(ph + 0.4) * 0.19 * A * free_run * (1.0 - 0.6 * back_k)
 		# R2: Rumpf beugt sich im Abdruck jedes Beins stärker (Studie: 39° beim Aufsetzen -> 63° beim Abdruck bei Vollgas)
 		lean += 0.07 * A * abs(sin(ph)) * free_run * (1.0 - back_k)
+		lean += reach_lean * (1.0 - clamp(cel, 0.0, 1.0))
 		# R3: Drehen von oben nach unten: Kopf führt, Brust folgt, Becken hängt nach
 		var turn_ahead = clamp(wrap_pi(atan2(-p.fy, p.fx) - yaw), -0.9, 0.9) * free_run
 		yaw_rate_s += (wrap_pi(yaw - prev_yaw) / max(dt, 0.001) - yaw_rate_s) * min(1.0, dt * 8.0); prev_yaw = yaw
@@ -945,6 +1020,8 @@ func update_pose(dt: float, now: float) -> void:
 		# Hände vor dem Körper auf Hüfthöhe, Schläger lang nach vorn (Videoanalyse Lloret/OK Liga)
 		tx = sh_x + 0.24; ty = hip_y + 0.02; tz = -0.12; bx = 1.05; by = 0.02; bz = 0.3
 		if ball.owner == p: bz = 0.06 + 0.26 * cs; bx = 0.97 + cos(now * 20.0) * 0.03; tz = -0.1 + 0.14 * min(0.0, cs)
+		# aufrechter Oberkörper (rückwärts, locker) -> Schläger näher am Körper, damit der Arm gebeugt bleibt
+		bx -= clamp((0.8 - lean) * 0.55, 0.0, 0.28)
 		if one_k > 0.01: tx = L3(tx, sh_x * 0.4, one_k); ty = L3(ty, hip_y, one_k); tz = L3(tz, -0.3, one_k); bx = L3(bx, 1.05, one_k); bz = L3(bz, 0.12, one_k)
 		if one_hand and mark_k > 0.5:
 			# Passlinie zustellen: Arm locker vor, Kelle flach weit vorn am Boden Richtung Ball
@@ -1026,6 +1103,28 @@ func update_pose(dt: float, now: float) -> void:
 		skvel[i] = (skvel[i] + dt * wn * wn * (tgt[i] - skv[i])) / (1.0 + 2.0 * zeta * wn * dt + wn * wn * dt * dt)
 		skv[i] += skvel[i] * dt
 	tx = skv[0]; ty = skv[1]; tz = skv[2]; bx = skv[3]; by = skv[4]; bz = skv[5]
+	if not p.is_goalie and cel < 0.3 and swing <= 0 and not ctrl_charge:
+		# Aufrechter Spieler -> Schläger steiler halten, damit das Schlägerende in lockerer Armhöhe liegt (Schulter minus
+		# ~0,40 m). Vorher lag es bis zu 57 cm unter der Schulter und der Arm hing gestreckt wie ein Stock.
+		var top_arm0 = "LeftArm" if int(h) == 1 else "RightArm"
+		var shl0 = to_local(_bone_world(top_arm0))
+		var hd2 = max(Vector2(tx - bx, tz - bz).length(), 0.05)
+		var elev = atan2(ty - by, hd2)
+		var elev_need = asin(clamp((shl0.y - 0.40 - by) / stick_top.length(), -1.0, 1.0))
+		if elev_need > elev: ty = by + tan(min(elev_need, deg_to_rad(55.0))) * hd2
+		# beide Hände bequem in Reichweite: Schlägerlage so wählen, dass obere und untere Hand je 0,33–0,45 m von ihrer
+		# Schulter entfernt sind (Ellbogen ~90–130°). Gesucht wird ab der Lösung des letzten Bildes, Ergebnis geglättet.
+		if p.tk < 0:
+			var t0_ = Time.get_ticks_usec()
+			var o = _stick_comfort(tx, ty, tz, bx, by, bz, h, dt)
+			if OS.has_environment("RH_PERF"): Engine.set_meta("sc_us", Engine.get_meta("sc_us", 0) + Time.get_ticks_usec() - t0_); Engine.set_meta("sc_n", Engine.get_meta("sc_n", 0) + 1)
+			tx += o[0]; ty += o[1]; tz += o[2]; bx += o[3]; bz += o[4]
+	elif not p.is_goalie:
+		# beim Schuss usw. die Verschiebung weich auslaufen lassen (kein Sprung des Schlägers)
+		for k_ in 5: st_off[k_] *= max(0.0, 1.0 - dt * 8.0); st_sol[k_] = st_off[k_]
+		rel_k *= max(0.0, 1.0 - dt * 8.0)
+		reach_lean *= max(0.0, 1.0 - dt * 4.0)
+		tx += st_off[0]; ty += st_off[1]; tz += st_off[2]; bx += st_off[3]; bz += st_off[4]
 	var hx = bx - tx; var hz = bz - tz; var hl = max(sqrt(hx * hx + hz * hz), 0.001); hx /= hl; hz /= hl
 	# einteiliger Schläger: Ferse am Boden, Schaft zeigt zur oberen Hand, Kelle liegt in Richtung (hx, hz)
 	var heel = Vector3(bx - hx * 0.06, by, bz - hz * 0.06)
@@ -1051,6 +1150,8 @@ func update_pose(dt: float, now: float) -> void:
 		var is_top = ((i == 0) if h == 1 else (i == 1)) if not p.is_goalie else (i == 1)
 		var hp = top if is_top else low
 		var arm_shoulder = ["LeftShoulder", "RightShoulder"][i]
+		# Ellbogen zeigen locker nach unten-hinten und bleiben am Körper (Torwart: wie bisher seitlich)
+		var elbow_pole = dir_w(-0.3, -0.6, s * 0.7) if p.is_goalie else dir_w(-0.5, -0.85, s * 0.25)
 		if not p.is_goalie and cel < 0.3:
 			# Schulter (Schlüsselbein) zieht zur Hand vor und nach unten, wie bei echten Spielern, die mit gebeugtem Rumpf
 			# den Schläger tief greifen
@@ -1061,20 +1162,32 @@ func update_pose(dt: float, now: float) -> void:
 			if kp > 0.0: aim_bone(arm_shoulder, ((aw_ - sw_).normalized() * (1.0 - kp) + (want - sw_).normalized() * kp).normalized())
 			if not is_top and one_k < 0.99:
 				# untere Hand rutscht am Schaft nach oben, bis sie greifbar ist (statt in der Luft zu hängen)
-				var aw2 = _bone_world(arms[i][0]); var d_ = low_d
-				while d_ > 0.25 and (l2w(TT.x - sdir.x * d_, TT.y - sdir.y * d_, TT.z - sdir.z * d_) - aw2).length() > reach_ + 0.07:
-					d_ -= 0.02
-				hp = TT - sdir * d_
+				# untere Hand sucht die bequemste Stelle am Schaft (rauf oder runter): Abstand zur Schulter ~0,42 m
+				# (Ellbogen locker gebeugt), möglichst nah an der Technik-Griffhöhe low_d
+				var aw2 = _bone_world(arms[i][0]); var best_d = low_d; var best_c = 1e9
+				var dd_ = 0.22
+				while dd_ <= 0.62:
+					var dist2 = (l2w(TT.x - sdir.x * dd_, TT.y - sdir.y * dd_, TT.z - sdir.z * dd_) - aw2).length()
+					var c_ = pow(max(0.0, dist2 - reach_ * 0.85), 2) * 40.0 + pow(max(0.0, 0.3 - dist2), 2) * 40.0 + pow(dd_ - low_d, 2)
+					if c_ < best_c: best_c = c_; best_d = dd_
+					dd_ += 0.02
+				low_s += (best_d - low_s) * min(1.0, dt * 10.0)
+				hp = TT - sdir * low_s
 		if one_k > 0.01 and not is_top:
 			# freier Arm schwingt gegengleich zum Bein (linkes Bein drückt -> linker Arm hinten); beim Antritt kräftiger
 			var swa = (0.35 + 0.2 * start_k) * A; var sw = sin(ph + PI) * swa
 			var sn = sw / max(swa, 0.01)
 			# R6: schräg wie beim Eisschnelllauf/Hockey: nach vorn zur Körpermitte (vor die Gegenhüfte), nach hinten nach außen
-			var free = Vector3(sh_x + 0.1 + sw * 0.85, hip_y + 0.2 + abs(sw) * 0.3, s * (0.38 - 0.3 * max(sn, 0.0) + 0.12 * max(-sn, 0.0)))
+			# locker hängend aus der Schulter (Ellbogen leicht gebeugt), vorher dicht vor der Brust -> verkrampft
+			var free = Vector3(sh_x + 0.06 + sw * 0.85, sh_y - 0.46 + abs(sw) * 0.14, s * (0.3 - 0.22 * max(sn, 0.0) + 0.1 * max(-sn, 0.0)))
 			# rückwärts: Arm seitlich raus zur Balance, kaum Schwung (Profi-1v1-Video)
 			if back_k > 0.01: free = free.lerp(Vector3(sh_x + 0.2, hip_y + 0.28 + sin(ph) * 0.03, s * 0.58), back_k)
 			# bremsen: freier Arm nach vorn-außen
-			if stop > 0.01: free = free.lerp(Vector3(sh_x + 0.4, hip_y + 0.35, s * 0.45), stop)
+			if stop > 0.01: free = free.lerp(Vector3(sh_x + 0.3, sh_y - 0.3, s * 0.42), stop)
+			# lockerer Abstand zur Schulter: 0,30–0,44 m (Ellbogen ~90–140°), nie gestreckt und nie verkrampft vor der Brust
+			var shf = to_local(_bone_world(arms[i][0])); var shfw = Vector3(shf.z, shf.y, -shf.x)
+			var fv = free - shfw; var fl = fv.length()
+			if fl > 0.001: free = shfw + fv / fl * clamp(fl, 0.34, (len.arm1 + len.arm2) * 0.83)
 			# freier Arm hängt als Feder am Ziel: schwingt beim Richtungswechsel nach statt starr mitzugehen
 			if free_p == null: free_p = free
 			free_v = (free_v + dt * 140.0 * (free - free_p)) / (1.0 + 2.0 * 0.6 * 11.8 * dt + 140.0 * dt * dt)
@@ -1083,14 +1196,18 @@ func update_pose(dt: float, now: float) -> void:
 			if cont_k > 0.3:
 				var ch = Vector3(cont_hp.x, cont_hp.y, cont_hp.z)
 				hp = hp.lerp(ch, cont_k)
+		if rel_k > 0.01 and not is_top and one_k < 0.5:
+			# losgelassene untere Hand hängt locker neben dem Oberschenkel, leicht vor dem Körper (Ellbogen ~150°)
+			var shr = to_local(_bone_world(arms[i][0])); var shrw = Vector3(shr.z, shr.y, -shr.x)
+			hp = hp.lerp(shrw + Vector3(0.14, -0.44, s * 0.06), rel_k)
 		if cel > 0.3 and not is_top: hp = Vector3(L3(hp.x, sh_x + 0.1, cel), L3(hp.y, sh_y + 0.7, cel), L3(hp.z, s * 0.35, cel))
 		if p.is_goalie and i == 0:
 			# Fanghand offen neben dem Körper, Handfläche zum Schützen; bei der Pantalla hoch (obere Ecke)
 			var kn4 = bf * (1.0 - abs(pant))
 			hp = Vector3(sh_x + L3(0.3, 0.32, kn4), hip_y + L3(0.26, 0.34, kn4), L3(-0.42, -0.5, kn4))      # Fanghand auf Brusthöhe, Ellbogen ~90°
 			if abs(pant) > 0.01: hp = hp.lerp(Vector3(sh_x + 0.3, sh_y + 0.02, -0.4), abs(pant))
-		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
-		if not (one_k > 0.5 and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
+		ik2(arms[i][0], arms[i][1], l2w(hp.x, hp.y, hp.z), elbow_pole, len.arm1, len.arm2)
+		if not ((one_k > 0.5 or rel_k > 0.5) and not is_top) and not (cel > 0.3 and not is_top) and not (p.is_goalie and i == 0):
 			var g = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
 			g -= sdir * g.dot(sdir)
 			aim_bone(arms[i][2], dir_w(g.x, g.y, g.z).normalized())
@@ -1101,7 +1218,7 @@ func update_pose(dt: float, now: float) -> void:
 		if p.is_goalie and i == 0:
 			if trapper != null: trapper.position = w2l(hp.x + 0.05, hp.y, hp.z - 0.05)
 			_curl(i, 0.28)
-		elif not (one_k > 0.5 and not is_top) and not (cel > 0.3 and not is_top):
+		elif not ((one_k > 0.5 or rel_k > 0.5) and not is_top) and not (cel > 0.3 and not is_top):
 			var gw = l2w(hp.x, hp.y, hp.z); var sw2 = dir_w(sdir.x, sdir.y, sdir.z).normalized()
 			_grip(i, gw, sw2)
 			# zweiter Durchgang: Handgelenk so versetzen, dass die Handfläche (nicht das Gelenk) am Schaft liegt
@@ -1110,7 +1227,7 @@ func update_pose(dt: float, now: float) -> void:
 			var off: Vector3 = (hb * info.f_l).normalized() * 0.075 + (hb * info.n_l).normalized() * 0.03
 			for fi in finger_rest:
 				if _is_side_finger(fi[0], i): sk.set_bone_pose_rotation(fi[0], fi[1])
-			ik2(arms[i][0], arms[i][1], gw - off, dir_w(-0.3, -0.6, s * 0.7), len.arm1, len.arm2)
+			ik2(arms[i][0], arms[i][1], gw - off, elbow_pole, len.arm1, len.arm2)
 			var g2 = Vector3(0.6 if is_top else 0.85, -0.7, (-0.25 if is_top else 0.15) * h)
 			g2 -= sdir * g2.dot(sdir)
 			aim_bone(arms[i][2], dir_w(g2.x, g2.y, g2.z).normalized())

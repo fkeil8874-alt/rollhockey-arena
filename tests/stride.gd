@@ -15,7 +15,9 @@ class Cam extends Node:
 func _cam() -> void:
 	if p == null: return
 	var c: Camera3D = main.cam
-	if OS.has_environment("CAMFEET"):
+	if OS.has_environment("CAMARM"):
+		c.position = Vector3(p.x + 2.3, 1.35, p.y + 1.7); c.look_at(Vector3(p.x + 0.2, 0.95, p.y)); c.fov = 38
+	elif OS.has_environment("CAMFEET"):
 		c.position = Vector3(p.x + 1.3, 0.45, p.y + 1.5); c.look_at(Vector3(p.x, 0.3, p.y)); c.fov = 40
 	else:
 		c.position = Vector3(p.x + 3.6, 1.1, p.y + 3.4); c.look_at(Vector3(p.x, 0.7, p.y)); c.fov = 42
@@ -70,6 +72,10 @@ func _process(_dt):
 		var cz = cb.z; var ch_yaw = rad_to_deg(atan2(-cz.x, cz.z))
 		print("YW %d pel=%.1f sho=%.1f chest=%.1f head=%.1f roll=%.1f lat=%.2f v=%.2f hy=%.3f" % [f, hyaw, syaw, ch_yaw, head_yaw, rad_to_deg(pm.roll), p.lat_a, sqrt(p.vx*p.vx+p.vy*p.vy), hip.y])
 		print("CO %d fL=%.2f,%.2f fR=%.2f,%.2f hL=%.2f,%.2f hR=%.2f,%.2f sho=%.1f pel=%.1f torZ=%.2f" % [f, rel.call("LeftFoot").x, rel.call("LeftFoot").y, rel.call("RightFoot").x, rel.call("RightFoot").y, rel.call("LeftHand").x, rel.call("LeftHand").y, rel.call("RightHand").x, rel.call("RightHand").y, syaw, hyaw, tor.dot(rt)])
+		var eL = _ang(sk, "LeftArm", "LeftForeArm", "LeftHand"); var eR = _ang(sk, "RightArm", "RightForeArm", "RightHand")
+		var flare = func(side): var sh_ = gp.call(side + "Arm"); var el_ = gp.call(side + "ForeArm"); var ax = (gp.call("Neck") - hip).normalized(); var d_ = el_ - sh_; var lat_ = d_ - ax * d_.dot(ax); return lat_.dot(rt) * (1.0 if side == "Right" else -1.0)
+		var shoUp = func(side): var nk = gp.call("Neck"); var sh_ = gp.call(side + "Arm"); return (sh_ - nk).dot((gp.call("Neck") - hip).normalized())
+		print("AR %d elbL=%.0f elbR=%.0f flareL=%.2f flareR=%.2f shoUpL=%.3f shoUpR=%.3f" % [f, eL, eR, flare.call("Left"), flare.call("Right"), shoUp.call("Left"), shoUp.call("Right")])
 		print("ST %d v=%.1f kneeL=%.0f kneeR=%.0f hipYaw=%.1f eff=%.2f start=%.2f stop=%.2f back=%.2f" % [f, sqrt(p.vx * p.vx + p.vy * p.vy), kl, kr, hy, p.effort, pm.start_k, pm.stop, pm.back_k])
 		if rend: root.get_viewport().get_texture().get_image().save_jpg("%s/s%03d.jpg" % [out, f - 100], 0.9)
 	return f >= 160
