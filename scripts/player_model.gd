@@ -53,6 +53,8 @@ var ph = 0.0
 var amp = 0.0
 var yaw = null
 var roll = 0.0
+var vhead_prev = null      # Fahrtrichtung im letzten Bild (für die echte Fliehkraft in Kurven)
+var a_cent := 0.0         # Querbeschleunigung aus der tatsächlichen Bahn (m/s², + = nach rechts)
 var stop = 0.0
 var stop_side = 1.0
 var swing = 0.0
@@ -89,6 +91,8 @@ var back_k := 0.0         # rückwärts fahren (Verteidiger vor dem Angreifer)
 var cont_k := 0.0         # Abwehr mit Körperkontakt: freie Hand am Rücken/an der Hüfte des Ballführers
 var cont_hp := Vector3.ZERO
 var mark_k := 0.0         # Abwehr ohne Ball: Schläger einhändig flach in der Passlinie
+var skvel = null          # Geschwindigkeit der Schläger-Feder (zweite Ordnung: schwingt leicht über und pendelt zurück)
+var free_p = null; var free_v := Vector3.ZERO     # Feder für den freien Arm
 var one_k := 0.0           # weicher Übergang einhändig <-> beidhändig (vorher sprang die Hand in einem Bild)
 var shield_k := 0.0       # Ballschutz: Gegner dicht am Ballführer -> breit, tief, Rumpf vor
 var rec_k := 0.0          # Annahme: Schläger senkrecht zum Ball
@@ -596,7 +600,18 @@ func update_pose(dt: float, now: float) -> void:
 	if stopping and abs(p.lat_a) > 0.5: stop_side = sign(p.lat_a)
 	if p.fb_t > 0: stop_side = p.fb_side
 	stop = clamp(stop + (dt * 6 if stopping else -dt * 3), 0.0, 1.0)
-	var roll_t = (-pant * 0.3) if p.is_goalie else clamp(atan2(p.lat_a, 9.81) * 0.9, -0.42, 0.42)
+	# Kurvenlage aus der echten Bahn: Querbeschleunigung = Tempo × Drehgeschwindigkeit der Fahrtrichtung.
+	# Physik: Neigung = atan(a/g). Vorher kam die Neigung über einen langsamen Umweg und lag in der Kurve anfangs nur bei 7–14°.
+	var vsp = sim.hyp(p.vx, p.vy)
+	if vsp > 1.0:
+		var vh = atan2(-p.vy, p.vx)
+		if vhead_prev != null:
+			var om = wrap_pi(vh - vhead_prev) / max(dt, 0.001)
+			a_cent += (clamp(-vsp * om, -12.0, 12.0) - a_cent) * min(1.0, dt * 10.0)
+		vhead_prev = vh
+	else:
+		vhead_prev = null; a_cent *= max(0.0, 1.0 - dt * 6.0)
+	var roll_t = (-pant * 0.3) if p.is_goalie else clamp(atan2(a_cent, 9.81) * 0.95, -0.72, 0.72)
 	if stop > 0.05 and sp > 0.3:
 		# Seitbremsung: der ganze Körper lehnt sich gegen die Rutschrichtung (wie in eine enge Kurve), sonst kippt man
 		var vr = (p.vx * R.x + p.vy * R.z) / sp
@@ -662,8 +677,8 @@ func update_pose(dt: float, now: float) -> void:
 		# Höhe als Anteil der eigenen Beinlänge (Hüftgelenk über Knöchel), gemessen per Pose-Erkennung an echten Spielern
 		# (Training Lloret in Zeitlupe, Barça–Liceo): aktive Haltung median 0,77, Kniewinkel ~120°/146°, Rumpf ~45° vor.
 		# Vorher saßen unsere Spieler mit 0,65 / Knie 80° viel zu tief.
-		var hr = 0.8 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.13 * stop - 0.07 * cw
-		lean = 0.68 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
+		var hr = 0.82 + 0.06 * relax - 0.03 * kk * (1.0 - relax) - 0.02 * eff - 0.05 * has_ball - 0.13 * stop - 0.07 * cw
+		lean = 0.62 + 0.08 * kk + 0.05 * eff + 0.14 * has_ball - 0.32 * relax + (0.05 if p.sprinting else 0.0)
 		lean = lean * (1 - stop) + 0.5 * stop + 0.05 * cw + 0.15 * swing
 		if ctrl_charge and ctype == "slap": lean += 0.42 * clamp((cw - 0.3) / 0.7, 0.0, 1.0)      # tief über den Ball beim Ausholen
 		# Schlenzer (Lehrvideo Escuela de Hockey Patín, „chafado“): Oberkörper fast waagerecht, sehr breiter Stand, Kelle am Boden hinten
@@ -710,6 +725,9 @@ func update_pose(dt: float, now: float) -> void:
 				if o.team != p.team and not o.is_goalie and sim.hyp(o.x - p.x, o.y - p.y) < 1.7: sh_t = 1.0
 		shield_k += (sh_t - shield_k) * min(1.0, dt * 6)
 		hr -= 0.05 * shield_k; lean += 0.1 * shield_k
+		# Carven: je stärker die Kurvenlage, desto tiefer in die Knie und weiter vor (Schwerpunkt tief, stabil auf der Kante)
+		var carve = clamp(abs(roll) / 0.6, 0.0, 1.0)
+		hr -= 0.045 * carve; lean += 0.03 * carve
 		var tk_e = sin(min(1.0, p.tk / sim.TK[p.tk_kind].dur) * PI) if p.tk >= 0 else 0.0
 		lean += 0.22 * tk_e; hr -= 0.07 * tk_e
 		hip_y = 0.17 + hr * (len.leg1 + len.leg2) + hip_off
@@ -829,7 +847,7 @@ func update_pose(dt: float, now: float) -> void:
 		pel_yaw = sin(ph) * 0.14 * A * free_run
 		chest = -sin(ph + 0.4) * 0.19 * A * free_run * (1.0 - 0.6 * back_k)
 		# R2: Rumpf beugt sich im Abdruck jedes Beins stärker (Studie: 39° beim Aufsetzen -> 63° beim Abdruck bei Vollgas)
-		lean += 0.09 * A * abs(sin(ph)) * free_run * (1.0 - back_k)
+		lean += 0.07 * A * abs(sin(ph)) * free_run * (1.0 - back_k)
 		# R3: Drehen von oben nach unten: Kopf führt, Brust folgt, Becken hängt nach
 		var turn_ahead = clamp(wrap_pi(atan2(-p.fy, p.fx) - yaw), -0.9, 0.9) * free_run
 		yaw_rate_s += (wrap_pi(yaw - prev_yaw) / max(dt, 0.001) - yaw_rate_s) * min(1.0, dt * 8.0); prev_yaw = yaw
@@ -997,10 +1015,16 @@ func update_pose(dt: float, now: float) -> void:
 			ty = L3(ty, by + tan(PI - stick_lie + 0.05) * max(hdist, 0.35), nw)
 	if cel > 0.05:
 		tx = L3(tx, sh_x + 0.15, cel); ty = L3(ty, sh_y + 0.75, cel); tz = L3(tz, -0.1 * h, cel); bx = L3(bx, 0.25, cel); by = L3(by, sh_y + 0.35, cel); bz = L3(bz, 0.45 * h, cel)
-	var fast = swing > 0 or p.tk >= 0 or ctrl_charge; var kk2 = min(1.0, dt * (24.0 if fast else 11.0))
+	var fast = swing > 0 or p.tk >= 0 or ctrl_charge
 	var tgt = [tx, ty, tz, bx, by, bz]
-	if skv == null: skv = tgt.duplicate()
-	for i in 6: skv[i] += (tgt[i] - skv[i]) * kk2
+	if skv == null: skv = tgt.duplicate(); skvel = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	# Feder zweiter Ordnung statt reinem Nachziehen: beim Schuss leicht unterdämpft (Schläger schwingt über und
+	# pendelt zurück, Durchschwung), sonst fast kritisch gedämpft (ruhig, ohne Zittern)
+	var wn = (62.0 if swing > 0 else 40.0) if fast else 15.0; var zeta = 0.55 if swing > 0 else 0.85
+	for i in 6:
+		# implizit gerechnet: bei jeder Bildrate stabil (die einfache Rechnung schaukelte sich bei 30 fps auf)
+		skvel[i] = (skvel[i] + dt * wn * wn * (tgt[i] - skv[i])) / (1.0 + 2.0 * zeta * wn * dt + wn * wn * dt * dt)
+		skv[i] += skvel[i] * dt
 	tx = skv[0]; ty = skv[1]; tz = skv[2]; bx = skv[3]; by = skv[4]; bz = skv[5]
 	var hx = bx - tx; var hz = bz - tz; var hl = max(sqrt(hx * hx + hz * hz), 0.001); hx /= hl; hz /= hl
 	# einteiliger Schläger: Ferse am Boden, Schaft zeigt zur oberen Hand, Kelle liegt in Richtung (hx, hz)
@@ -1051,7 +1075,11 @@ func update_pose(dt: float, now: float) -> void:
 			if back_k > 0.01: free = free.lerp(Vector3(sh_x + 0.2, hip_y + 0.28 + sin(ph) * 0.03, s * 0.58), back_k)
 			# bremsen: freier Arm nach vorn-außen
 			if stop > 0.01: free = free.lerp(Vector3(sh_x + 0.4, hip_y + 0.35, s * 0.45), stop)
-			hp = hp.lerp(free, one_k)
+			# freier Arm hängt als Feder am Ziel: schwingt beim Richtungswechsel nach statt starr mitzugehen
+			if free_p == null: free_p = free
+			free_v = (free_v + dt * 140.0 * (free - free_p)) / (1.0 + 2.0 * 0.6 * 11.8 * dt + 140.0 * dt * dt)
+			free_p += free_v * dt
+			hp = hp.lerp(free_p, one_k)
 			if cont_k > 0.3:
 				var ch = Vector3(cont_hp.x, cont_hp.y, cont_hp.z)
 				hp = hp.lerp(ch, cont_k)
