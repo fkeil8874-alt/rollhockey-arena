@@ -592,7 +592,11 @@ func skate_to(p, wx: float, wy: float, dt: float, max_s: float) -> void:
 		if par > 0:
 			var l = acc_max * dt; eff = min(1.0, par / l); par = min(par, l)
 		else:
-			var l = brake_max * dt; brk = min(1.0, -par / l); par = max(par, -l)
+			# Kurve statt Vollbremsung: Zeigt der Wunsch nur zur Seite (bis ~110°), wird im Bogen gefahren und nur leicht
+			# Tempo verloren. Gebremst (Seitbremsung) wird erst bei einer echten Wende. Vorher bremste jede 90°-Kurve voll.
+			var wl = hyp(wx, wy); var cosang = (wx * ux + wy * uy) / max(wl, 0.001) if wl > 1.0 else -1.0
+			var bk = clamp((-cosang - 0.35) / 0.4, 0.0, 1.0)
+			var l = lerpf(2.2, brake_max, bk) * dt; brk = min(1.0, -par / l) * bk; par = max(par, -l)
 		var qm = hyp(qx, qy); var ql = turn_max * dt
 		if qm > ql: qx *= ql / qm; qy *= ql / qm
 		p.vx += ux * par + qx; p.vy += uy * par + qy

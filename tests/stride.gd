@@ -43,6 +43,11 @@ func _process(_dt):
 	main.touch.move = Vector2(1, 0)
 	if start_mode and f < 100: main.touch.move = Vector2.ZERO; p.vx = 0; p.vy = 0
 	if mode == "brake" and f >= 112: main.touch.move = Vector2(-1, 0)
+	if mode == "turn":
+		if f >= 112: main.touch.move = Vector2(0, 1)
+		s.ball.owner = null; s.ball.vx = 0; s.ball.vy = 0
+		if f < 112: s.ball.x = p.x + 9; s.ball.y = p.y
+		elif f == 112: s.ball.x = p.x + 3; s.ball.y = p.y + 9
 	if mode == "back" and f >= 60:
 		# Rückwärts: Verteidiger schaut nach vorn (+x), fährt nach hinten (-x)
 		main.touch.move = Vector2.ZERO; p.vx = -4.0; p.vy = 0.6 * sin(f * 0.05); p.fx = 1; p.fy = 0; p.watch = true; s.ball.owner = null; s.ball.x = p.x + 7; s.ball.y = p.y; s.ball.vx = 0; s.ball.vy = 0
@@ -59,6 +64,11 @@ func _process(_dt):
 		var sl = gp.call("RightArm") - gp.call("LeftArm"); var hl = gp.call("RightUpLeg") - gp.call("LeftUpLeg")
 		var syaw = rad_to_deg(atan2(-sl.x, sl.z)); var hyaw = rad_to_deg(atan2(-hl.x, hl.z))
 		var tor = gp.call("Neck") - hip
+		var hb = (pm.sk.global_transform.basis * sk.get_bone_global_pose(sk.find_bone("Head")).basis)
+		var hz = hb.z; var head_yaw = rad_to_deg(atan2(-hz.x, hz.z))
+		var cb = (pm.sk.global_transform.basis * sk.get_bone_global_pose(sk.find_bone("Spine2")).basis)
+		var cz = cb.z; var ch_yaw = rad_to_deg(atan2(-cz.x, cz.z))
+		print("YW %d pel=%.1f sho=%.1f chest=%.1f head=%.1f" % [f, hyaw, syaw, ch_yaw, head_yaw])
 		print("CO %d fL=%.2f,%.2f fR=%.2f,%.2f hL=%.2f,%.2f hR=%.2f,%.2f sho=%.1f pel=%.1f torZ=%.2f" % [f, rel.call("LeftFoot").x, rel.call("LeftFoot").y, rel.call("RightFoot").x, rel.call("RightFoot").y, rel.call("LeftHand").x, rel.call("LeftHand").y, rel.call("RightHand").x, rel.call("RightHand").y, syaw, hyaw, tor.dot(rt)])
 		print("ST %d v=%.1f kneeL=%.0f kneeR=%.0f hipYaw=%.1f eff=%.2f start=%.2f stop=%.2f back=%.2f" % [f, sqrt(p.vx * p.vx + p.vy * p.vy), kl, kr, hy, p.effort, pm.start_k, pm.stop, pm.back_k])
 		if rend: root.get_viewport().get_texture().get_image().save_jpg("%s/s%03d.jpg" % [out, f - 100], 0.9)

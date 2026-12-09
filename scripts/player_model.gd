@@ -70,6 +70,11 @@ var fs = null
 var hip_s = null
 var lean_s = 0.0
 var twist_s := 0.0
+var prev_yaw := 0.0
+var yaw_rate_s := 0.0     # geglättete Drehrate (rad/s) für die Kopf-vor-Rumpf-vor-Becken-Reihenfolge
+var tw_pel := 0.0         # Schuss-Kette: Becken folgt dem Ziel am schnellsten ...
+var tw_ch := 0.0          # ... der Brustkorb folgt dem Becken (von innen nach außen)
+var chest_s := 0.0        # geglättete Brustdrehung relativ zum Becken
 var cel = 0.0
 var look = 0.0
 var skv = null
@@ -611,6 +616,15 @@ func update_pose(dt: float, now: float) -> void:
 	roll += f_off * min(1.0, dt * 30)
 	position = Vector3(p.x, 0, p.y)
 	var yaw_t = atan2(-p.fy, p.fx) + stop * 1.15 * stop_side
+	# Beine und Becken folgen der Fahrbahn, nicht dem Stick: beim Vorwärtsfahren richtet sich der Körper nach der
+	# Bewegungsrichtung aus (höchstens ~20° zur Blickrichtung hin). Kopf und Brust führen in die neue Richtung (R3).
+	var spd = sim.hyp(p.vx, p.vy)
+	if not p.is_goalie and spd > 1.5 and stop < 0.1 and swing <= 0 and not ctrl_charge and p.tk < 0 and p.spin_t <= 0:
+		var fwdness = (F.x * p.vx + F.z * p.vy) / spd if yaw != null else 1.0      # vorwärts relativ zum Körper (nicht zum Blick)
+		if fwdness > 0.2:
+			var vy_ = atan2(-p.vy, p.vx); var fy_ = atan2(-p.fy, p.fx)
+			var path_k = clamp((spd - 1.5) / 2.0, 0.0, 1.0) * clamp((fwdness - 0.2) / 0.4, 0.0, 1.0)
+			yaw_t = L3(fy_, vy_ + clamp(wrap_pi(fy_ - vy_), -0.35, 0.35), path_k)
 	if yaw == null: yaw = yaw_t
 	yaw += wrap_pi(yaw_t - yaw) * min(1.0, dt * (18.0 if swing > 0 or p.tk >= 0 or p.spin_t > 0 else 9.0))
 	F = Vector3(cos(yaw), 0, -sin(yaw)); R = Vector3(-F.z, 0, F.x)
@@ -807,12 +821,39 @@ func update_pose(dt: float, now: float) -> void:
 		# Bei jedem Schritt wandert das Becken über das Gleitbein, weg vom Abdruckbein (rechtes Bein drückt in Phase 0..0,62)
 		pel = w2l(0.0, 0.0, sin(ph + 0.3) * 0.13 * A * (1.0 - stop) * (1.0 - back_k) - sin(ph) * 0.07 * back_k)
 	sk.set_bone_pose_position(B.Hips, MMi * Vector3(hips_m.x, hip_y / scl, hips_m.z) + MMi.basis * pel)
+	# ---- Kopplungsschicht Oberkörper (Regelwerk: Projekt-Dokument bewegungs-kopplung.md) ----
+	var pel_yaw = 0.0; var chest = 0.0; var head_x = 0.0
+	if not p.is_goalie:
+		var free_run = (1.0 - stop)
+		# R1: Becken dreht mit dem Abdruckbein, Brustkorb dreht dagegen (leicht verzögert)
+		pel_yaw = sin(ph) * 0.14 * A * free_run
+		chest = -sin(ph + 0.4) * 0.19 * A * free_run * (1.0 - 0.6 * back_k)
+		# R2: Rumpf beugt sich im Abdruck jedes Beins stärker (Studie: 39° beim Aufsetzen -> 63° beim Abdruck bei Vollgas)
+		lean += 0.09 * A * abs(sin(ph)) * free_run * (1.0 - back_k)
+		# R3: Drehen von oben nach unten: Kopf führt, Brust folgt, Becken hängt nach
+		var turn_ahead = clamp(wrap_pi(atan2(-p.fy, p.fx) - yaw), -0.9, 0.9) * free_run
+		yaw_rate_s += (wrap_pi(yaw - prev_yaw) / max(dt, 0.001) - yaw_rate_s) * min(1.0, dt * 8.0); prev_yaw = yaw
+		var lead = clamp(turn_ahead * 0.8 + yaw_rate_s * 0.12, -0.8, 0.8)
+		chest += lead * 0.35; head_x += lead * 0.45; pel_yaw -= lead * 0.1
+		# R8: Bremsen: Beine und Becken quer, Oberkörper bleibt zur Fahrtrichtung, Kopf noch mehr
+		chest += -1.15 * stop * stop_side * 0.45; head_x += -1.15 * stop * stop_side * 0.3
+		# R4: mit Ball Brust zur Schlägerseite geöffnet; markieren ohne Ball: Brust teilweise zum Ball
+		if ball.owner == p: chest += -0.16 * float(p.hand) * (1.0 - cw)
+		chest += look * 0.3 * mark_k
+		# R5: Schuss/Pass als Kette von innen nach außen: Becken reagiert zuerst, die Brust folgt dem Becken,
+		# der Schläger folgt der Brust (Glättung der Schlägerziele)
+		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)
+		var tw = 0.5 * cw * wsx * (1.25 if ctype == "slap" else 1.0) - 0.55 * sin(min(1.0, swing) * PI * 0.5) * wsx * (1.0 if swing_type == "slap" else 0.6)
+		tw_pel += (tw - tw_pel) * min(1.0, dt * 22.0)
+		tw_ch += (tw_pel - tw_ch) * min(1.0, dt * 15.0)
+		pel_yaw += tw_pel * 0.35; chest += tw_ch * 0.75
+		chest_s += (chest - chest_s) * min(1.0, dt * 16.0)
 	if not p.is_goalie:
 		# Becken dreht mit dem Schritt mit (und kippt zum Standbein)
 		# Rücken wie bei echten Spielern: die Vorlage kommt aus der Hüfte (Becken kippt nach vorn), der Rücken bleibt
 		# lang und fast gerade, Brust offen, Kopf hoch. Vorher bog sich nur die Wirbelsäule -> Rundrücken/Buckel.
 		var tilt = clamp(lean * 0.62, 0.0, 0.75)
-		sk.set_bone_pose_rotation(B.Hips, Quaternion(lat_s, tilt) * Quaternion(up_s, sin(ph) * 0.22 * A) * rq.Hips)
+		sk.set_bone_pose_rotation(B.Hips, Quaternion(lat_s, tilt) * Quaternion(up_s, pel_yaw) * rq.Hips)
 	elif abs(pant) > 0.01:
 		# Pantalla: Becken dreht zur Seite, auf die die Beine fallen; Oberkörper bleibt zum Schützen
 		sk.set_bone_pose_rotation(B.Hips, Quaternion(up_s, PANT_YAW * pant) * rq.Hips)
@@ -823,22 +864,23 @@ func update_pose(dt: float, now: float) -> void:
 		aim_bone("Spine", sl.call(0.82)); aim_bone("Spine1", sl.call(0.94)); aim_bone("Spine2", sl.call(1.04)); aim_bone("Neck", sl.call(0.62))
 	var breathe = sin(now * 2.1 + p.num) * 0.02
 	# Schultern gegen das Becken (Gegenrotation), dazu Atmen und kleine Gewichtswechsel im Stand
-	_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.1 * A + breathe)
-	_post_rot("Spine2", cdir["Spine2"], -sin(ph) * 0.06 * A)
-	# Schuss: Oberkörper dreht beim Ausholen zur Schlägerseite ein und beim Durchschwung heraus
-	if not p.is_goalie:
-		var wsx = ((-1.0 if p.carry < -0.15 else 1.0) if ctrl_charge else swing_side) * float(p.hand)
-		var tw = 0.5 * cw * wsx - 0.55 * sin(min(1.0, swing) * PI * 0.5) * wsx * (1.0 if swing_type == "slap" else 0.6)
-		twist_s += (tw - twist_s) * min(1.0, dt * 14.0)
-		_post_rot("Spine1", cdir["Spine1"], twist_s * 0.45)
-		_post_rot("Spine2", cdir["Spine2"], twist_s * 0.55)
+	if p.is_goalie:
+		_post_rot("Spine1", cdir["Spine1"], -sin(ph) * 0.1 * A + breathe)
+		_post_rot("Spine2", cdir["Spine2"], -sin(ph) * 0.06 * A)
+	else:
+		# Brustdrehung über die ganze Wirbelsäule verteilt (unten wenig, oben viel), wie ein echter Rumpf
+		_post_rot("Spine", cdir["Spine"], chest_s * 0.25)
+		_post_rot("Spine1", cdir["Spine1"], chest_s * 0.35 + breathe)
+		_post_rot("Spine2", cdir["Spine2"], chest_s * 0.4)
 	var bx2 = ball.x - p.x; var by2 = ball.y - p.y; var bd = sim.hyp(bx2, by2)
 	var lk = 0.0
 	if bd > 0.3: lk = wrap_pi(atan2(-by2, bx2) - yaw)
 	lk = clamp(lk, -1.1, 1.1) * (0.3 if abs(cel) > 0.05 else 1.0)
 	look += (lk - look) * min(1.0, dt * 6)
-	_post_rot("Neck", cdir["Neck"], look * 0.15)
-	_post_rot("Head", head_up_l, look * 0.8)
+	var head_t = look * 0.95
+	if not p.is_goalie: head_t = clamp(look * 0.95 + head_x - (pel_yaw + chest_s) * 0.85, -1.25, 1.25)      # R1/R3: Kopf hält den Blick
+	_post_rot("Neck", cdir["Neck"], head_t * 0.3)
+	_post_rot("Head", head_up_l, head_t * 0.7)
 	if not p.is_goalie: _post_rot("Head", head_lat_l, -0.42 * lean)      # Blick nach vorn statt auf den Boden
 	if cel < 0: _post_rot("Head", head_lat_l, 0.35 * (-cel))
 	# Beine (IK)
@@ -1001,8 +1043,10 @@ func update_pose(dt: float, now: float) -> void:
 				hp = TT - sdir * d_
 		if one_k > 0.01 and not is_top:
 			# freier Arm schwingt gegengleich zum Bein (linkes Bein drückt -> linker Arm hinten); beim Antritt kräftiger
-			var sw = sin(ph + PI) * (0.35 + 0.2 * start_k) * A
-			var free = Vector3(sh_x + 0.1 + sw, hip_y + 0.2 + abs(sw) * 0.3, s * 0.38)
+			var swa = (0.35 + 0.2 * start_k) * A; var sw = sin(ph + PI) * swa
+			var sn = sw / max(swa, 0.01)
+			# R6: schräg wie beim Eisschnelllauf/Hockey: nach vorn zur Körpermitte (vor die Gegenhüfte), nach hinten nach außen
+			var free = Vector3(sh_x + 0.1 + sw * 0.85, hip_y + 0.2 + abs(sw) * 0.3, s * (0.38 - 0.3 * max(sn, 0.0) + 0.12 * max(-sn, 0.0)))
 			# rückwärts: Arm seitlich raus zur Balance, kaum Schwung (Profi-1v1-Video)
 			if back_k > 0.01: free = free.lerp(Vector3(sh_x + 0.2, hip_y + 0.28 + sin(ph) * 0.03, s * 0.58), back_k)
 			# bremsen: freier Arm nach vorn-außen
